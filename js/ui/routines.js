@@ -8,7 +8,7 @@ import { esc, dateKey, isToday, startOfDay, addDays, recipeById, targets, allFoo
 import { S, cached, refresh, queueTask, queueTaskPatch } from '../store.js';
 import { taskKey, findTask, toggleTask, dueLabel, openTaskSheet } from './tasks.js';
 import { nextTaskDay } from '../taskdates.js';
-import { itemsFor, itemTicked, toggleItem, itemDesc } from '../practice.js';
+import { itemsFor, itemTicked, toggleItem, itemDescLines } from '../practice.js';
 import { createSyncedBlob } from '../syncblob.js';
 import { confirmDialog } from './pickers.js';
 import { addToPantry } from './pantry.js';
@@ -362,10 +362,11 @@ function itemStepRow(dk, t){
         <span class="tText"><span class="tTitle">${esc(t.t)}</span>${t.d ? `<span class="tDesc">${esc(t.d)}</span>` : ''}</span>
         <span class="piCount">${n}/${items.length}</span><span class="piChev">${open ? '▾' : '▸'}</span>
       </button></div>${open ? items.map(it => {
-        const desc = itemDesc(it);
+        const lines = itemDescLines(it);
+        const desc = lines.map(l => `<span class="piLine${l.bullet ? ' piBullet' : ''}">${esc(l.text)}</span>`).join('');
         return `<button type="button" class="taskRow child${itemTicked(it.id, dk) ? ' done' : ''}" data-ptick="${esc(it.id)}" data-pstep="${t.id}">
           <span class="box"></span>
-          <span class="tText"><span class="tTitle">${esc(it.title)}</span>${desc ? `<span class="tDesc">${esc(desc)}</span>` : ''}</span>
+          <span class="tText"><span class="tTitle">${esc(it.title)}</span>${desc ? `<span class="tDesc piDesc">${desc}</span>` : ''}</span>
         </button>`;
       }).join('') : ''}
     </div>`;

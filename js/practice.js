@@ -28,5 +28,17 @@ export function itemTicked(itemId, dk){
 
 export const toggleItem = (itemId, dk) => queuePracticeTick(itemId, dk, !itemTicked(itemId, dk));
 
-/* "10 min · slow, with a drone" */
-export const itemDesc = it => [it.minutes ? `${it.minutes} min` : '', it.detail || ''].filter(Boolean).join(' · ');
+/* The small text under an item, as lines: the detail keeps its line breaks, and
+   a line starting "• " is a bullet. Minutes lead the first line ("10 min · slow,
+   with a drone"), or stand alone when the detail opens with a bullet. Blank
+   lines are dropped; the spacing between lines does that job. */
+export function itemDescLines(it){
+  const lines = String(it.detail || '').split(/\r?\n/).map(l => l.trim()).filter(Boolean)
+    .map(l => l.startsWith('• ') ? { text: l.slice(2).trim(), bullet: true } : { text: l, bullet: false });
+  if (it.minutes){
+    const min = `${it.minutes} min`;
+    if (lines.length && !lines[0].bullet) lines[0].text = `${min} · ${lines[0].text}`;
+    else lines.unshift({ text: min, bullet: false });
+  }
+  return lines;
+}

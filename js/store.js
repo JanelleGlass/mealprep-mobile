@@ -404,7 +404,7 @@ async function demoLoad(){
       ['scales', 'Arpeggios', '', 5],
       ['scales', 'Shifting exercise', 'retired', null, { active: false }],
       ['repertoire', 'Slow movement, first page', 'mark the bowings first', 15],
-      ['repertoire', 'Etude, bars 1–16', '', 10],
+      ['repertoire', 'Etude, bars 1–16', 'Two passes:\n• slow, with the metronome\n• up to tempo, bars 9–16 only', 10],
       ['repertoire', 'Never shows', 'empty days list', null, { days: [] }],
     ].map(([step_id, title, detail, minutes, extra], i) => ({
       id: `demo-pi-${i + 1}`, step_id, title, detail: detail || null, minutes, sort: i,
