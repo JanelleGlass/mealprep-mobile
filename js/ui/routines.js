@@ -8,6 +8,7 @@ import { esc, dateKey, isToday, startOfDay, addDays, recipeById, targets, allFoo
 import { S, cached, refresh, queueTask, queueTaskPatch } from '../store.js';
 import { taskKey, findTask, toggleTask, dueLabel, openTaskSheet } from './tasks.js';
 import { nextTaskDay } from '../taskdates.js';
+import { itemsFor, itemTicked, toggleItem, itemDesc } from '../practice.js';
 import { createSyncedBlob } from '../syncblob.js';
 import { confirmDialog } from './pickers.js';
 import { addToPantry } from './pantry.js';
@@ -33,10 +34,14 @@ const routinesLog = createSyncedBlob({
 });
 const log = () => routinesLog.get();
 
+/* tables of rows (not blobs) this tab reads: tasks, and the practice checklists
+   Claude writes to */
+const ROW_TABLES = ['tasks', 'practice_items', 'practice_item_ticks'];
+
 /* on tab open: send anything pending, pull the latest, then re-render */
 async function syncOpen(){
   shopMsg = null;
-  const tasksPull = refresh('tasks').catch(() => {});   // offline, or no table yet
+  const tasksPull = Promise.all(ROW_TABLES.map(t => refresh(t).catch(() => {})));   // offline, or no table yet
   try {
     if (routinesLog.isDirty()) await routinesLog.push();
     if (planIsDirty()) await planPush();
@@ -70,12 +75,13 @@ async function pullAndApply(){
      are rows, and unsent task edits ride on top from the outbox, so a pull
      can't eat them — they're pulled regardless. */
   const blobsClean = !routinesLog.isDirty() && !planIsDirty() && !routinePlanIsDirty();
-  const tasksBefore = JSON.stringify(cached('tasks'));
+  const rowsNow = () => JSON.stringify(ROW_TABLES.map(t => cached(t)));
+  const tasksBefore = rowsNow();
   const [, prefsOk] = await Promise.all([
-    refresh('tasks').catch(() => null),
+    Promise.all(ROW_TABLES.map(t => refresh(t).catch(() => null))),
     blobsClean ? refresh('user_preferences').then(() => true, () => false) : false,
   ]);
-  const tasksChanged = JSON.stringify(cached('tasks')) !== tasksBefore;
+  const tasksChanged = rowsNow() !== tasksBefore;
   if (!tasksChanged && !(prefsOk && (routinesLog.changedRemotely() || planChangedRemotely()
       || routinePlanChangedRemotely()))) return;  // nothing new
   if (!routinesActive()) return;
@@ -192,7 +198,8 @@ function sectionsFor(date){
     const anchor = r.slot === 'cook' ? steps.findIndex(s => s.id === 'cook') : -1;
     const tasks = [];
     steps.forEach((s, i) => {
-      tasks.push({ id: s.id, t: r.numbered ? `${i + 1}. ${s.t}` : s.t, d: s.d || undefined });
+      tasks.push({ id: s.id, t: r.numbered ? `${i + 1}. ${s.t}` : s.t, d: s.d || undefined,
+        items: itemsFor(s.id, dk) });
       if (i === anchor) tasks.push(...rows);
     });
     if (rows.length && anchor < 0) tasks.push(...rows);
@@ -333,11 +340,35 @@ export function routinesFocusToday(){ view.date = startOfDay(new Date()); syncOp
 
 /* ids are always a literal prefix + a row id, so they're safe unescaped */
 function taskRow(dk, t){
+  if (t.items?.length) return itemStepRow(dk, t);
   const cls = 'taskRow' + (isChecked(dk, t.id) ? ' done' : '') + (t.child ? ' child' : '') + (t.flag ? ' ' + t.flag : '');
   return `<button type="button" class="${cls}" data-check="${t.id}">
     <span class="box"></span>
     <span class="tText"><span class="tTitle">${esc(t.t)}</span>${t.d ? `<span class="tDesc">${esc(t.d)}</span>` : ''}</span>
   </button>`;
+}
+
+/* a step with a practice checklist under it: the box ticks the step, the title
+   opens or closes the checklist (closed until you open it, remembered per day
+   like the sections), and the count says how many items are ticked. Ticking
+   the last item ticks the step too. */
+function itemStepRow(dk, t){
+  const items = t.items, n = items.filter(it => itemTicked(it.id, dk)).length;
+  const open = secOpen(dk, 'pi:' + t.id) ?? false;
+  const cls = 'taskRow' + (isChecked(dk, t.id) ? ' done' : '');
+  return `<div class="piStep"><div class="todoRow">
+      <button type="button" class="${cls} piBox" data-check="${t.id}" aria-label="Tick ${esc(t.t)}"><span class="box"></span></button>
+      <button type="button" class="${cls} piHead" data-pexp="${t.id}" aria-expanded="${open}">
+        <span class="tText"><span class="tTitle">${esc(t.t)}</span>${t.d ? `<span class="tDesc">${esc(t.d)}</span>` : ''}</span>
+        <span class="piCount">${n}/${items.length}</span><span class="piChev">${open ? '▾' : '▸'}</span>
+      </button></div>${open ? items.map(it => {
+        const desc = itemDesc(it);
+        return `<button type="button" class="taskRow child${itemTicked(it.id, dk) ? ' done' : ''}" data-ptick="${esc(it.id)}" data-pstep="${t.id}">
+          <span class="box"></span>
+          <span class="tText"><span class="tTitle">${esc(it.title)}</span>${desc ? `<span class="tDesc">${esc(desc)}</span>` : ''}</span>
+        </button>`;
+      }).join('') : ''}
+    </div>`;
 }
 
 /* the same row while editing: tap the text to rename it, arrows to move it, ✕ to
@@ -807,17 +838,41 @@ export function renderRoutines(){
     deleteStep(rid, sid);
     renderRoutines();
   }));
-  root.querySelectorAll('[data-check]').forEach(b => b.addEventListener('click', () => {
-    const y = window.scrollY;
-    const id = b.getAttribute('data-check'), wasChecked = isChecked(dk, id);
-    toggle(dk, id);
-    /* Finishing a section folds it away; unticking anything in it hands it back
-       by dropping to the open default, rather than pinning it open — so a
-       section you deliberately collapsed earlier isn't reopened behind you. */
+  /* Finishing a section folds it away; unticking anything in it hands it back
+     by dropping to the open default, rather than pinning it open — so a
+     section you deliberately collapsed earlier isn't reopened behind you. */
+  function foldAfter(id){
     const key = sectionOf.get(id), kin = sectionIds.get(key) || [];
     if (!key) { /* not in a folding section */ }
     else if (kin.length && kin.every(x => isChecked(dk, x))) setSecOpen(dk, key, false);
     else clearSecOpen(dk, key);
+  }
+  root.querySelectorAll('[data-pexp]').forEach(b => b.addEventListener('click', () => {
+    const y = window.scrollY;
+    const k = 'pi:' + b.getAttribute('data-pexp');
+    setSecOpen(dk, k, !(secOpen(dk, k) ?? false));
+    renderRoutines();
+    window.scrollTo(0, y);
+  }));
+  /* item ticks go to their own table through the outbox; the step itself is
+     only ever ticked here, when the last item is, and never unticked by one */
+  root.querySelectorAll('[data-ptick]').forEach(b => b.addEventListener('click', () => {
+    const y = window.scrollY;
+    const step = b.getAttribute('data-pstep');
+    toggleItem(b.getAttribute('data-ptick'), dk);
+    const items = itemsFor(step, dk);
+    if (!isChecked(dk, step) && items.length && items.every(it => itemTicked(it.id, dk))){
+      toggle(dk, step);
+      foldAfter(step);
+    }
+    renderRoutines();
+    window.scrollTo(0, y);
+  }));
+  root.querySelectorAll('[data-check]').forEach(b => b.addEventListener('click', () => {
+    const y = window.scrollY;
+    const id = b.getAttribute('data-check'), wasChecked = isChecked(dk, id);
+    toggle(dk, id);
+    foldAfter(id);
     renderRoutines();
     window.scrollTo(0, y);
     /* just added to the cart → put it in the pantry (unchecking never removes) */

@@ -40,6 +40,10 @@ const TABLE_QUERIES = {
   tasks: t => t.select('*')
     .or(`done.eq.false,done_at.gte.${new Date(Date.now() - 60 * 86400000).toISOString()}`)
     .order('created_at'),
+  /* practice checklists: every item (retired ones are filtered when drawn), and
+     two months of ticks — the Routines tab never reaches further back */
+  practice_items: t => t.select('*').order('sort'),
+  practice_item_ticks: t => t.select('*').gte('date', addDaysKey(todayKey(), -60)),
 };
 export const ALL_TABLES = Object.keys(TABLE_QUERIES);
 
@@ -222,6 +226,20 @@ export function queueTaskPatch(task, patch){
   flushOutbox();
 }
 
+/* Practice item ticks: one row per item per day, added or removed. Only the
+   latest state matters, so a newer tick for the same item and day replaces
+   one still waiting in the outbox (one already being sent goes first, and
+   this one follows it). */
+export function queuePracticeTick(itemId, date, on){
+  const same = o => o.table === 'practice_item_ticks' && o.match.item_id === itemId && o.match.date === date;
+  S.outbox = S.outbox.filter(o => !same(o));
+  S.outbox.push({ table: 'practice_item_ticks', op: 'tick', match: { item_id: itemId, date }, on,
+    at: new Date().toISOString() });
+  saveOutbox();
+  S.onChange();
+  flushOutbox();
+}
+
 /* Deleting needs a connection, unless the task never left the phone */
 export async function deleteTask(task){
   while (flushing) await flushing;     // a send in flight may be this task's insert
@@ -267,7 +285,12 @@ async function flushOnce(){
   const sent = new Set();
   if (demoMode()){
     for (const item of batch){
-      if (item.op === 'patch'){
+      if (item.op === 'tick'){
+        const same = r => r.item_id === item.match.item_id && r.date === item.match.date;
+        const rows = (S.tables[item.table] || []).filter(r => !same(r));
+        if (item.on) rows.push({ ...item.match, ticked_at: item.at });
+        setCache(item.table, rows);
+      } else if (item.op === 'patch'){
         const [k, v] = Object.entries(item.match)[0];
         const row = (S.tables[item.table] || []).find(r => r[k] === v);
         if (row) demoWrite(item.table, { id: row.id, ...item.patch });
@@ -300,6 +323,18 @@ async function flushOnce(){
     sent.add(item);
     touched.add(item.table);
   }
+  /* ticks in the order they were made: on is an upsert on (item_id, date), off a delete */
+  for (const item of batch){
+    if (item.op !== 'tick' || failed.has(item.table)) continue;
+    const { item_id, date } = item.match;
+    const { error } = item.on
+      ? await client.from(item.table).upsert({ item_id, date, ticked_at: item.at },
+          { onConflict: 'item_id,date', ignoreDuplicates: true })
+      : await client.from(item.table).delete().eq('item_id', item_id).eq('date', date);
+    if (error){ failed.set(item.table, error.message); continue; }
+    sent.add(item);
+    touched.add(item.table);
+  }
 
   S.outbox = S.outbox.filter(o => !sent.has(o));
   saveOutbox();
@@ -312,7 +347,7 @@ async function flushOnce(){
 }
 
 export async function deleteLogEntry(clientId){
-  const idx = S.outbox.findIndex(o => o.row.client_id === clientId);
+  const idx = S.outbox.findIndex(o => !o.op && o.row.client_id === clientId);
   if (idx >= 0){
     S.outbox.splice(idx, 1);
     saveOutbox();
@@ -362,6 +397,19 @@ async function demoLoad(){
       done: !!t.done, done_at: t.done ? new Date().toISOString() : null, deferrals: 0,
       source: 'app', client_id: null, legacy_id: null,
       created_at: new Date(Date.now() - (60 - i) * 60000).toISOString() })),
+    /* a checklist under Scales and one under Repertoire, plus one retired item
+       and one on no day at all, which must not show */
+    practice_items: [
+      ['scales', 'Two-octave major scale', 'slow, with a drone', 5],
+      ['scales', 'Arpeggios', '', 5],
+      ['scales', 'Shifting exercise', 'retired', null, { active: false }],
+      ['repertoire', 'Slow movement, first page', 'mark the bowings first', 15],
+      ['repertoire', 'Etude, bars 1–16', '', 10],
+      ['repertoire', 'Never shows', 'empty days list', null, { days: [] }],
+    ].map(([step_id, title, detail, minutes, extra], i) => ({
+      id: `demo-pi-${i + 1}`, step_id, title, detail: detail || null, minutes, sort: i,
+      days: null, start_date: null, end_date: null, active: true, note: 'demo', ...extra })),
+    practice_item_ticks: [],
   };
   return demoData;
 }

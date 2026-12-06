@@ -253,6 +253,15 @@ button.saveBtn{padding:9px 16px;align-self:flex-end;}
 .todoAdd .quickChip{flex-shrink:0;}
 /* ✎ beside a to-do: opens the task's edit sheet */
 .todoRow .edit{align-self:center;background:none;border:none;color:var(--ink-soft);font-size:14px;cursor:pointer;padding:4px 6px;line-height:1;}
+/* a step with a practice checklist: box and title are separate buttons, the
+   items hang under it as child rows */
+.piStep{border-bottom:1px solid var(--rule);}
+.taskList .piStep:last-child{border-bottom:none;}
+.piStep .todoRow{border-bottom:none;gap:0;}
+.piStep .piBox{width:auto;padding-right:10px;}
+.piStep .piHead{flex:1;width:auto;min-width:0;}
+.piStep .piCount{font-family:'IBM Plex Mono',monospace;font-size:10px;color:var(--ink-soft);margin-top:2px;}
+.piStep .piChev{font-size:10px;color:var(--ink-soft);margin-top:3px;width:10px;text-align:center;}
 /* to-dos from before the tasks table: shown, but no longer tickable */
 .taskRow:disabled{cursor:default;}
 
