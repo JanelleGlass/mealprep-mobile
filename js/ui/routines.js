@@ -760,7 +760,7 @@ export function renderRoutines(){
       ${dayLetterRow(hDates)}
       ${HABITS.map(([label, h]) => historyRow(label, h, hDates)).join('')}
       <div class="hLegend"><span class="hCell done"></span> done <span class="hCell miss"></span> missed <span class="hCell off"></span> not scheduled / no data — tap a day to open it</div>
-      <div class="cSub">Calories counts a day done when the Log total is at or under ${T.calMax.toLocaleString()} — in range or under. Steps counts a day done when you tick the box; days you leave alone stay blank rather than counting as a miss. Days skipped in the Log's averages don't count either way. Both goals live in Settings → Daily targets.</div>
+      <div class="cSub">Calories counts a day done when the Log total is at or under ${T.calMax.toLocaleString()}${T.calMin < T.calMax ? ' — in range or under' : ', the daily target'}. Steps counts a day done when you tick the box; days you leave alone stay blank rather than counting as a miss. Days skipped in the Log's averages don't count either way. Both goals live in Settings → Daily targets.</div>
     </div>`;
 
   /* weekly overview — the one section that stays closed by default: it's the

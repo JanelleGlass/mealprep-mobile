@@ -3,7 +3,7 @@
 import { cached, queueFoodEntry, queueBodyMeasurement, deleteLogEntry, setPreference } from '../store.js';
 import { computeForMeal } from '../nutrition.js';
 import { esc, dateKey, isToday, addDays, ringSVG, targets, allFoodEntries, allBodyMeasurements,
-         buildMealCalc, MEAL_TYPES, entryNameWithNote, macroLine } from './common.js';
+         buildMealCalc, MEAL_TYPES, entryNameWithNote, macroLine, calTargetLabel, calColor } from './common.js';
 
 export const logState = { currentDate: new Date(), plantToggles: {} };
 logState.currentDate.setHours(0, 0, 0, 0);
@@ -85,14 +85,13 @@ export function renderLog(){
     a.fiber += +e.fiber_g || 0; a.iron += +e.iron_mg || 0; return a;
   }, { cal: 0, protein: 0, fiber: 0, iron: 0 });
 
-  const calColor = t.cal < T.calMin ? 'var(--protein)' : (t.cal > T.calMax ? 'var(--iron)' : 'var(--fiber)');
   const proteinColor = t.protein < T.proteinMin ? 'var(--calorie)' : 'var(--fiber)';
   const left = (target, got, dp = 0) => {
     const v = target - got;
     return v > 0 ? { text: dp ? v.toFixed(dp) : String(Math.round(v)), sub: 'left' } : { text: '✓', sub: '' };
   };
   document.getElementById('rings').innerHTML = `
-    <div class="ringCard">${ringSVG(t.cal / T.calMax, calColor, 58, 6, left(T.calMin, t.cal))}<div class="ringVal">${Math.round(t.cal)}</div><div class="ringTarget">${T.calMin}-${T.calMax}</div><div class="ringLabel">cal</div></div>
+    <div class="ringCard">${ringSVG(t.cal / T.calMax, calColor(t.cal, T), 58, 6, left(T.calMin, t.cal))}<div class="ringVal">${Math.round(t.cal)}</div><div class="ringTarget">${calTargetLabel(T)}</div><div class="ringLabel">cal</div></div>
     <div class="ringCard">${ringSVG(t.protein / T.proteinMax, proteinColor, 58, 6, left(T.proteinMin, t.protein))}<div class="ringVal">${Math.round(t.protein)}g</div><div class="ringTarget">${T.proteinMin}-${T.proteinMax}</div><div class="ringLabel">protein</div></div>
     <div class="ringCard">${ringSVG(t.fiber / T.fiber, 'var(--fiber)', 58, 6, left(T.fiber, t.fiber, 1))}<div class="ringVal">${t.fiber.toFixed(1)}g</div><div class="ringTarget">/ ${T.fiber}g</div><div class="ringLabel">fiber</div></div>
     <div class="ringCard">${ringSVG(t.iron / T.iron, 'var(--iron)', 58, 6, left(T.iron, t.iron, 1))}<div class="ringVal">${t.iron.toFixed(1)}mg</div><div class="ringTarget">/ ${T.iron}mg</div><div class="ringLabel">iron</div></div>`;

@@ -116,6 +116,14 @@ export function targets(){
            stepsGoal: num('LogStepsGoal', 8000) };
 }
 
+/* The calorie target is one number now (LogCalMin = LogCalMax), but both keys
+   stay so a range still works if they ever differ. "1800", or "1700-1950". */
+export const calTargetLabel = T => T.calMin === T.calMax ? String(T.calMax) : `${T.calMin}-${T.calMax}`;
+/* Ring colour: a single target is met at or under it, over is iron. A range
+   keeps its three states — under the floor, in range, over. */
+export const calColor = (cal, T) => cal > T.calMax ? 'var(--iron)'
+  : T.calMin < T.calMax && cal < T.calMin ? 'var(--protein)' : 'var(--fiber)';
+
 /* ---------- bottom sheet ---------- */
 export function openSheet(title, bodyHtml){
   const sheet = document.getElementById('sheet');

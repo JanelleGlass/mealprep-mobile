@@ -258,7 +258,8 @@ function caloriesBlock(w, d){
   const col = row.addStack();
   col.layoutVertically();
   text(col, left >= 0 ? 'cal left' : 'cal over', Font.mediumSystemFont(10), C.ink);
-  text(col, `${Math.round(d.eaten).toLocaleString()} eaten · range ${d.T.calMin}–${d.T.calMax}`,
+  const target = d.T.calMin === d.T.calMax ? `target ${d.T.calMax}` : `range ${d.T.calMin}–${d.T.calMax}`;
+  text(col, `${Math.round(d.eaten).toLocaleString()} eaten · ${target}`,
     Font.systemFont(8), C.soft);
   row.addSpacer();
 }
