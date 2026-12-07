@@ -26,7 +26,7 @@ export async function renderSettings(){
 
     <div class="sectionTitle">Daily targets</div>
     <div class="card" id="stTargets">
-      ${[['LogCalMin', 'calories min', T.calMin], ['LogCalMax', 'calories max', T.calMax],
+      ${[['LogCalTarget', 'calorie target', T.calMax, 1],
          ['LogProteinMin', 'protein min (g)', T.proteinMin], ['LogProteinMax', 'protein max (g)', T.proteinMax],
          ['LogFiberTarget', 'fiber target (g)', T.fiber], ['LogIronTarget', 'iron target (mg)', T.iron],
          ['LogLowIntakeFloor', 'low-intake floor (cal)', T.lowFloor], ['LogHeightIn', 'height (in)', T.heightIn],
@@ -63,7 +63,13 @@ export async function renderSettings(){
 
   root.querySelectorAll('.tgtIn').forEach(inp => inp.addEventListener('change', async () => {
     try {
-      await setPreference(inp.getAttribute('data-k'), parseFloat(inp.value) || 0);
+      const k = inp.getAttribute('data-k'), v = parseFloat(inp.value) || 0;
+      /* one calorie target, saved to both ends of the old range so everything
+         that reads LogCalMin or LogCalMax keeps working */
+      if (k === 'LogCalTarget'){
+        await setPreference('LogCalMin', v);
+        await setPreference('LogCalMax', v);
+      } else await setPreference(k, v);
       document.getElementById('stTgtMsg').textContent = 'saved ✓';
     } catch (err) {
       document.getElementById('stTgtMsg').textContent = 'save failed: ' + err.message;
