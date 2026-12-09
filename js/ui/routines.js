@@ -8,7 +8,7 @@ import { esc, dateKey, isToday, startOfDay, addDays, recipeById, targets, allFoo
 import { S, cached, refresh, queueTask, queueTaskPatch } from '../store.js';
 import { taskKey, findTask, toggleTask, dueLabel, openTaskSheet } from './tasks.js';
 import { nextTaskDay } from '../taskdates.js';
-import { itemsFor, itemTicked, toggleItem, itemDescLines } from '../practice.js';
+import { itemsFor, itemTicked, toggleItem, itemDetail, spotRating, rateSpot, RATING_LEGEND } from '../practice.js';
 import { createSyncedBlob } from '../syncblob.js';
 import { confirmDialog } from './pickers.js';
 import { addToPantry } from './pantry.js';
@@ -36,7 +36,7 @@ const log = () => routinesLog.get();
 
 /* tables of rows (not blobs) this tab reads: tasks, and the practice checklists
    Claude writes to */
-const ROW_TABLES = ['tasks', 'practice_items', 'practice_item_ticks'];
+const ROW_TABLES = ['tasks', 'practice_items', 'practice_item_ticks', 'practice_spot_ratings'];
 
 /* on tab open: send anything pending, pull the latest, then re-render */
 async function syncOpen(){
@@ -361,15 +361,37 @@ function itemStepRow(dk, t){
       <button type="button" class="${cls} piHead" data-pexp="${t.id}" aria-expanded="${open}">
         <span class="tText"><span class="tTitle">${esc(t.t)}</span>${t.d ? `<span class="tDesc">${esc(t.d)}</span>` : ''}</span>
         <span class="piCount">${n}/${items.length}</span><span class="piChev">${open ? '▾' : '▸'}</span>
-      </button></div>${open ? items.map(it => {
-        const lines = itemDescLines(it);
-        const desc = lines.map(l => `<span class="piLine${l.bullet ? ' piBullet' : ''}">${esc(l.text)}</span>`).join('');
-        return `<button type="button" class="taskRow child${itemTicked(it.id, dk) ? ' done' : ''}" data-ptick="${esc(it.id)}" data-pstep="${t.id}">
-          <span class="box"></span>
-          <span class="tText"><span class="tTitle">${esc(it.title)}</span>${desc ? `<span class="tDesc piDesc">${desc}</span>` : ''}</span>
-        </button>`;
-      }).join('') : ''}
+      </button></div>${open ? items.map(it => practiceItemRow(dk, t.id, it)).join('') : ''}
     </div>`;
+}
+
+/* One practice item. The box and title (with the information lines) are one
+   button that ticks the item. Numbered spots, when the detail has any, sit
+   under it as their own rows, each with five round rating buttons, since a
+   button can't hold other buttons. Rating never ticks the item, and past days'
+   ratings are left out so they don't sway today's. An item with no spots is
+   the single button it always was. */
+function practiceItemRow(dk, stepId, it){
+  const { info, spots } = itemDetail(it);
+  const id = esc(it.id);
+  const desc = info.map(l => `<span class="piLine${l.bullet ? ' piBullet' : ''}">${esc(l.text)}</span>`).join('');
+  const head = `<button type="button" class="taskRow child${itemTicked(it.id, dk) ? ' done' : ''}" data-ptick="${id}" data-pstep="${stepId}">
+      <span class="box"></span>
+      <span class="tText"><span class="tTitle">${esc(it.title)}</span>${desc ? `<span class="tDesc piDesc">${desc}</span>` : ''}</span>
+    </button>`;
+  if (!spots.length) return head;
+  return `<div class="piItem">${head}
+    <div class="piSpots">
+      <div class="piLegend">${esc(RATING_LEGEND)}</div>
+      ${spots.map(s => {
+        const r = spotRating(it.id, dk, s.n);
+        return `<div class="piSpot${r ? ' rated' : ''}">
+          <span class="piSpotText"><span class="piSpotN">${s.n}.</span> ${esc(s.text)}</span>
+          <span class="piRates" role="radiogroup" aria-label="Rate spot ${s.n}">${[1, 2, 3, 4, 5].map(k =>
+            `<button type="button" class="piRate${r === k ? ' on' : ''}" role="radio" aria-checked="${r === k}" aria-label="${k}" data-rate="${id}|${s.n}|${k}">${k}</button>`).join('')}</span>
+        </div>`;
+      }).join('')}
+    </div></div>`;
 }
 
 /* the same row while editing: tap the text to rename it, arrows to move it, ✕ to
@@ -866,6 +888,17 @@ export function renderRoutines(){
       toggle(dk, step);
       foldAfter(step);
     }
+    renderRoutines();
+    window.scrollTo(0, y);
+  }));
+  /* spot ratings: a number rates the spot for the day shown, the same number
+     again clears it. Saved through the outbox; the item's tick is untouched. */
+  root.querySelectorAll('[data-rate]').forEach(b => b.addEventListener('click', () => {
+    const y = window.scrollY;
+    const [itemId, n, k] = b.getAttribute('data-rate').split('|');
+    const it = (cached('practice_items') || []).find(x => String(x.id) === itemId);
+    const spot = it && itemDetail(it).spots.find(s => s.n === +n);
+    rateSpot(itemId, dk, +n, +k, spot ? spot.text : null);
     renderRoutines();
     window.scrollTo(0, y);
   }));

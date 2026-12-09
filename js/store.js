@@ -44,6 +44,7 @@ const TABLE_QUERIES = {
      two months of ticks — the Routines tab never reaches further back */
   practice_items: t => t.select('*').order('sort'),
   practice_item_ticks: t => t.select('*').gte('date', addDaysKey(todayKey(), -60)),
+  practice_spot_ratings: t => t.select('*').gte('date', addDaysKey(todayKey(), -60)),
 };
 export const ALL_TABLES = Object.keys(TABLE_QUERIES);
 
@@ -240,6 +241,20 @@ export function queuePracticeTick(itemId, date, on){
   flushOutbox();
 }
 
+/* Practice spot ratings: one row per item, day and numbered spot, 1–5, or no
+   row once cleared (rating null). Same rule as ticks: the newest change for
+   that item, day and spot replaces one still waiting in the outbox. */
+export function queueSpotRating(itemId, date, spot, rating, label){
+  const same = o => o.table === 'practice_spot_ratings' && o.match.item_id === itemId
+    && o.match.date === date && o.match.spot === spot;
+  S.outbox = S.outbox.filter(o => !same(o));
+  S.outbox.push({ table: 'practice_spot_ratings', op: 'rate', match: { item_id: itemId, date, spot },
+    rating, label: label ?? null, at: new Date().toISOString() });
+  saveOutbox();
+  S.onChange();
+  flushOutbox();
+}
+
 /* Deleting needs a connection, unless the task never left the phone */
 export async function deleteTask(task){
   while (flushing) await flushing;     // a send in flight may be this task's insert
@@ -290,6 +305,12 @@ async function flushOnce(){
         const rows = (S.tables[item.table] || []).filter(r => !same(r));
         if (item.on) rows.push({ ...item.match, ticked_at: item.at });
         setCache(item.table, rows);
+      } else if (item.op === 'rate'){
+        const m = item.match;
+        const rows = (S.tables[item.table] || [])
+          .filter(r => !(r.item_id === m.item_id && r.date === m.date && r.spot === m.spot));
+        if (item.rating) rows.push({ ...m, label: item.label, rating: item.rating, rated_at: item.at });
+        setCache(item.table, rows);
       } else if (item.op === 'patch'){
         const [k, v] = Object.entries(item.match)[0];
         const row = (S.tables[item.table] || []).find(r => r[k] === v);
@@ -331,6 +352,19 @@ async function flushOnce(){
       ? await client.from(item.table).upsert({ item_id, date, ticked_at: item.at },
           { onConflict: 'item_id,date', ignoreDuplicates: true })
       : await client.from(item.table).delete().eq('item_id', item_id).eq('date', date);
+    if (error){ failed.set(item.table, error.message); continue; }
+    sent.add(item);
+    touched.add(item.table);
+  }
+  /* spot ratings in the order they were made: a rating replaces that day's
+     row for the spot, a clear deletes it */
+  for (const item of batch){
+    if (item.op !== 'rate' || failed.has(item.table)) continue;
+    const { item_id, date, spot } = item.match;
+    const { error } = item.rating
+      ? await client.from(item.table).upsert({ item_id, date, spot, label: item.label,
+          rating: item.rating, rated_at: item.at }, { onConflict: 'item_id,date,spot' })
+      : await client.from(item.table).delete().eq('item_id', item_id).eq('date', date).eq('spot', spot);
     if (error){ failed.set(item.table, error.message); continue; }
     sent.add(item);
     touched.add(item.table);
@@ -406,10 +440,16 @@ async function demoLoad(){
       ['repertoire', 'Slow movement, first page', 'mark the bowings first', 15],
       ['repertoire', 'Etude, bars 1–16', 'Two passes:\n• slow, with the metronome\n• up to tempo, bars 9–16 only', 10],
       ['repertoire', 'Never shows', 'empty days list', null, { days: [] }],
+      /* numbered bullets are spots to rate; the other lines are information,
+         shown first even when they come between spots */
+      ['repertoire', 'Etude: the three shifts', '• Quarter = 60, no vibrato\n• 1. Bar 3: 1 to 3 on the A string\n'
+        + '• 2. Bars 8–9: slide on the old finger into 3rd position\n• Slide slowly, then hide the slide\n'
+        + '• 3. Bar 12: the octave leap', 10],
     ].map(([step_id, title, detail, minutes, extra], i) => ({
       id: `demo-pi-${i + 1}`, step_id, title, detail: detail || null, minutes, sort: i,
       days: null, start_date: null, end_date: null, active: true, note: 'demo', ...extra })),
     practice_item_ticks: [],
+    practice_spot_ratings: [],
   };
   return demoData;
 }
