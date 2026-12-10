@@ -266,6 +266,27 @@ button.saveBtn{padding:9px 16px;align-self:flex-end;}
 .piStep .piDesc .piLine + .piLine{margin-top:3px;}
 .piStep .piDesc .piBullet{position:relative;padding-left:12px;}
 .piStep .piDesc .piBullet::before{content:"•";position:absolute;left:2px;}
+/* an item with numbered spots: the tick button, then a row per spot with five
+   round 1–5 buttons. Spots line up under the item's title (child indent 26px
+   + box 18px + gap 10px). */
+.piStep .piItem{border-bottom:1px solid var(--rule);position:relative;}
+.piStep .piItem:last-child{border-bottom:none;}
+.piStep .piItem .taskRow{border-bottom:none;}
+.piStep .piItem::before{content:"";position:absolute;left:9px;top:0;bottom:0;width:1px;background:var(--rule);}
+.piStep .piSpots{padding:0 0 10px 54px;}
+.piStep .piLegend{font-size:10px;color:var(--ink-soft);line-height:1.4;margin-bottom:4px;}
+.piStep .piSpot{display:flex;align-items:center;gap:6px 10px;padding:6px 0;border-top:1px solid var(--rule);}
+.piStep .piSpotText{flex:1;min-width:0;font-size:12px;line-height:1.35;color:var(--ink);}
+.piStep .piSpotN{font-family:'IBM Plex Mono',monospace;font-size:11px;color:var(--ink-soft);}
+.piStep .piSpot.rated .piSpotText{color:var(--ink-soft);}
+.piStep .piRates{display:flex;gap:6px;flex-shrink:0;}
+.piStep .piRate{width:30px;height:30px;border-radius:50%;border:1.5px solid var(--rule);background:#fff;color:var(--ink-soft);font-family:'IBM Plex Mono',monospace;font-size:12px;line-height:1;padding:0;cursor:pointer;display:flex;align-items:center;justify-content:center;}
+.piStep .piRate.on{background:var(--iron);border-color:var(--iron);color:var(--paper);font-weight:600;}
+/* narrow screens: the buttons get their own line under the spot's text */
+@media (max-width:480px){
+  .piStep .piSpot{flex-wrap:wrap;}
+  .piStep .piSpotText{flex-basis:100%;}
+}
 .piStep .piChev{font-size:10px;color:var(--ink-soft);margin-top:3px;width:10px;text-align:center;}
 /* to-dos from before the tasks table: shown, but no longer tickable */
 .taskRow:disabled{cursor:default;}
