@@ -236,6 +236,8 @@ button.saveBtn{padding:9px 16px;align-self:flex-end;}
 .taskRow.done .tTitle,.tkRow.done .tTitle{color:var(--ink-soft);text-decoration:line-through;}
 .taskRow.done .tDesc{opacity:0.6;}
 .taskRow .tDesc.late{color:var(--iron);}
+/* a step that logs food when ticked: "logs 138 cal" */
+.taskRow .tDesc.tFood,.editRow .eName .tDesc.tFood{font-family:'IBM Plex Mono',monospace;font-size:10px;color:var(--calorie);}
 /* recipes nested under a parent step (cook for Sabbath / meal prep) */
 .taskRow.child{padding-left:26px;position:relative;}
 .taskRow.child::before{content:"";position:absolute;left:9px;top:0;bottom:0;width:1px;background:var(--rule);}

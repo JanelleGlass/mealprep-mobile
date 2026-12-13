@@ -5,14 +5,14 @@
    one-off to-dos are rows in the tasks table, shared with the Tasks tab. */
 import { esc, dateKey, isToday, startOfDay, addDays, recipeById, targets, allFoodEntries, allTasks,
          collapsibleSection, openSheet, closeSheet } from './common.js';
-import { S, cached, refresh, queueTask, queueTaskPatch } from '../store.js';
+import { S, cached, refresh, queueTask, queueTaskPatch, queueFoodEntry, deleteLogEntry } from '../store.js';
 import { taskKey, findTask, toggleTask, dueLabel, openTaskSheet } from './tasks.js';
 import { nextTaskDay } from '../taskdates.js';
 import { itemsFor, itemTicked, toggleItem, itemDetail, spotRating, rateSpot, RATING_LEGEND } from '../practice.js';
 import { createSyncedBlob } from '../syncblob.js';
 import { confirmDialog } from './pickers.js';
 import { addToPantry } from './pantry.js';
-import { skippedDates } from './log.js';
+import { skippedDates, entriesForDate } from './log.js';
 import { entriesFor, removeRecipe, shoppingFor, owedFor, markApplied, prunePlan,
          planReconcile, planChangedRemotely, planPush, planIsDirty } from './cookplan.js';
 import { HABIT_RULE, WEEK_ORDER, DAY_ABBR, allRoutines, routineById, routinesForDow,
@@ -111,6 +111,34 @@ function toggle(dk, id){
   routinesLog.save();
 }
 
+/* ---------- steps that log food ----------
+   A step with `food` adds it to that day's food log when it's ticked and takes
+   it off when it's unticked. The entry's client_id is fixed per day and step,
+   so ticking on two devices, or again after a sync, can't log it twice: the
+   outbox upserts on client_id and ignores one that's already there. If the
+   day already has an entry by that name (logged by hand, or by Claude), the
+   step is just ticked; unticking only ever removes the step's own entry. */
+const stepFoodId = (dk, id) => `routine-${dk}-${id}`;
+const stepFood = (dk, id) =>
+  stepsForDow(new Date(dk + 'T00:00:00').getDay()).find(s => s.id === id && s.food)?.food || null;
+const foodHint = food => food ? `logs ${Math.round(+food.calories || 0)} cal` : '';
+
+function logStepFood(dk, id, checked){
+  const food = stepFood(dk, id);
+  if (!food?.name) return;
+  const client_id = stepFoodId(dk, id);
+  if (checked){
+    const name = food.name.trim().toLowerCase();
+    if (entriesForDate(dk).some(e => e.client_id === client_id || (e.name || '').trim().toLowerCase() === name)) return;
+    queueFoodEntry({ client_id, date: dk, name: food.name,
+      calories: +food.calories || 0, protein_g: +food.protein_g || 0,
+      fiber_g: +food.fiber_g || 0, iron_mg: +food.iron_mg || 0, is_plant: !!food.is_plant });
+  } else {
+    /* asked even when this device hasn't seen the entry: another device may have logged it */
+    deleteLogEntry(client_id).catch(err => S.onSync(`couldn't remove ${food.name} from the log: ${err.message}`, true));
+  }
+}
+
 /* ---------- steps ----------
    Just "did you hit the goal", stored in the same routines log under a reserved
    key so it syncs with everything else. Task ids are all lowercase words, so
@@ -199,7 +227,7 @@ function sectionsFor(date){
     const tasks = [];
     steps.forEach((s, i) => {
       tasks.push({ id: s.id, t: r.numbered ? `${i + 1}. ${s.t}` : s.t, d: s.d || undefined,
-        items: itemsFor(s.id, dk) });
+        food: s.food || null, items: itemsFor(s.id, dk) });
       if (i === anchor) tasks.push(...rows);
     });
     if (rows.length && anchor < 0) tasks.push(...rows);
@@ -338,13 +366,16 @@ const view = { date: startOfDay(new Date()), tipsOpen: false, editing: false, hi
 let shopMsg = null;                    // inline note under the shopping list
 export function routinesFocusToday(){ view.date = startOfDay(new Date()); syncOpen(); }
 
+/* "logs 138 cal" under a step that logs food, so it's clear what ticking does */
+const foodTag = food => food ? `<span class="tDesc tFood" title="${esc(food.name)}">${foodHint(food)}</span>` : '';
+
 /* ids are always a literal prefix + a row id, so they're safe unescaped */
 function taskRow(dk, t){
   if (t.items?.length) return itemStepRow(dk, t);
   const cls = 'taskRow' + (isChecked(dk, t.id) ? ' done' : '') + (t.child ? ' child' : '') + (t.flag ? ' ' + t.flag : '');
   return `<button type="button" class="${cls}" data-check="${t.id}">
     <span class="box"></span>
-    <span class="tText"><span class="tTitle">${esc(t.t)}</span>${t.d ? `<span class="tDesc">${esc(t.d)}</span>` : ''}</span>
+    <span class="tText"><span class="tTitle">${esc(t.t)}</span>${t.d ? `<span class="tDesc">${esc(t.d)}</span>` : ''}${foodTag(t.food)}</span>
   </button>`;
 }
 
@@ -359,7 +390,7 @@ function itemStepRow(dk, t){
   return `<div class="piStep"><div class="todoRow">
       <button type="button" class="${cls} piBox" data-check="${t.id}" aria-label="Tick ${esc(t.t)}"><span class="box"></span></button>
       <button type="button" class="${cls} piHead" data-pexp="${t.id}" aria-expanded="${open}">
-        <span class="tText"><span class="tTitle">${esc(t.t)}</span>${t.d ? `<span class="tDesc">${esc(t.d)}</span>` : ''}</span>
+        <span class="tText"><span class="tTitle">${esc(t.t)}</span>${t.d ? `<span class="tDesc">${esc(t.d)}</span>` : ''}${foodTag(t.food)}</span>
         <span class="piCount">${n}/${items.length}</span><span class="piChev">${open ? '▾' : '▸'}</span>
       </button></div>${open ? items.map(it => practiceItemRow(dk, t.id, it)).join('') : ''}
     </div>`;
@@ -401,7 +432,7 @@ function editStepRow(rid, s, num, i, n){
   return `<div class="editRow">
     <button type="button" class="eName" data-editstep="${rid}|${s.id}">
       <span class="tTitle">${num ? num + '. ' : ''}${esc(s.t)}</span>
-      ${s.d ? `<span class="tDesc">${esc(s.d)}</span>` : ''}
+      ${s.d ? `<span class="tDesc">${esc(s.d)}</span>` : ''}${foodTag(s.food)}
     </button>
     <span class="mvCol">
       <button type="button" class="mv" data-mvstep="${rid}|${s.id}|-1"${i === 0 ? ' disabled' : ''} aria-label="Move up">↑</button>
@@ -478,9 +509,28 @@ function routineSheet(routine){
 }
 
 /* step === null adds one to the routine */
+const FOOD_FIELDS = [['calories', 'cal', '1'], ['protein_g', 'protein g', '0.1'],
+                     ['fiber_g', 'fiber g', '0.1'], ['iron_mg', 'iron mg', '0.1']];
 function stepSheet(routineId, step){
   const draft = step ? { t: step.t, d: step.d || '' } : { t: '', d: '' };
+  /* the food as typed (numbers stay strings until save), or null for none */
+  draft.food = step?.food ? { ...step.food, name: step.food.name || '',
+    ...Object.fromEntries(FOOD_FIELDS.map(([k]) => [k, String(step.food[k] ?? '')])) } : null;
   const body = openSheet(step ? 'Edit step' : 'New step', '');
+
+  function foodSection(){
+    if (!draft.food) return `
+      <span class="miniLabel">logs food when checked (optional)</span>
+      <div class="quickRow"><button type="button" class="quickChip" id="stFoodAdd">+ add food</button></div>`;
+    const f = draft.food;
+    return `
+      <span class="miniLabel">logs food when checked</span>
+      <input type="text" id="stFoodName" value="${esc(f.name)}" placeholder="e.g. Morning shake">
+      <div class="row grid4">${FOOD_FIELDS.map(([k, label, inc]) =>
+        `<div><span class="miniLabel">${label}</span><input type="number" data-food="${k}" value="${esc(f[k])}" min="0" step="${inc}" inputmode="decimal"></div>`).join('')}</div>
+      <label class="plantCheck"><input type="checkbox" id="stFoodPlant"${f.is_plant ? ' checked' : ''}> counts toward 30 plants this week</label>
+      <div class="quickRow"><button type="button" class="quickChip" id="stFoodClear">✕ don't log food</button></div>`;
+  }
 
   function draw(msg){
     body.innerHTML = `
@@ -488,6 +538,7 @@ function stepSheet(routineId, step){
       <input type="text" id="stTitle" value="${esc(draft.t)}" placeholder="e.g. Wipe the counters">
       <span class="miniLabel">detail (optional)</span>
       <input type="text" id="stDesc" value="${esc(draft.d)}" placeholder="shown under the step">
+      ${foodSection()}
       <div class="macros" id="stMsg">${esc(msg || '')}</div>
       <div class="btnRow">
         <button class="cancel" id="stCancel">cancel</button>
@@ -496,12 +547,33 @@ function stepSheet(routineId, step){
 
     body.querySelector('#stTitle').addEventListener('input', e => draft.t = e.target.value);
     body.querySelector('#stDesc').addEventListener('input', e => draft.d = e.target.value);
+    body.querySelector('#stFoodAdd')?.addEventListener('click', () => {
+      draft.food = { name: '', calories: '', protein_g: '', fiber_g: '', iron_mg: '', is_plant: false };
+      draw();
+      body.querySelector('#stFoodName').focus();
+    });
+    body.querySelector('#stFoodClear')?.addEventListener('click', () => { draft.food = null; draw(); });
+    body.querySelector('#stFoodName')?.addEventListener('input', e => draft.food.name = e.target.value);
+    body.querySelectorAll('[data-food]').forEach(i => i.addEventListener('input', e =>
+      draft.food[i.getAttribute('data-food')] = e.target.value));
+    body.querySelector('#stFoodPlant')?.addEventListener('change', e => draft.food.is_plant = e.target.checked);
     body.querySelector('#stCancel').addEventListener('click', () => { closeSheet(); renderRoutines(); });
     body.querySelector('#stSave').addEventListener('click', () => {
       if (!draft.t.trim()) return draw('give the step a name');
+      let food = null;
+      if (draft.food){
+        if (!draft.food.name.trim()) return draw('give the food a name, or take it off');
+        food = { name: draft.food.name.trim() };
+        for (const [k, label] of FOOD_FIELDS){
+          const v = String(draft.food[k]).trim() === '' ? 0 : +draft.food[k];
+          if (!(v >= 0)) return draw(`${label} must be a number, 0 or more`);
+          food[k] = v;
+        }
+        food.is_plant = !!draft.food.is_plant;
+      }
       const patch = { t: draft.t.trim(), d: draft.d.trim() };
-      if (step) updateStep(routineId, step.id, patch);
-      else addStep(routineId, patch);
+      if (step) updateStep(routineId, step.id, { ...patch, food });
+      else addStep(routineId, { ...patch, food });
       closeSheet();
       renderRoutines();
     });
@@ -887,6 +959,7 @@ export function renderRoutines(){
     if (!isChecked(dk, step) && items.length && items.every(it => itemTicked(it.id, dk))){
       toggle(dk, step);
       foldAfter(step);
+      logStepFood(dk, step, true);
     }
     renderRoutines();
     window.scrollTo(0, y);
@@ -909,6 +982,7 @@ export function renderRoutines(){
     foldAfter(id);
     renderRoutines();
     window.scrollTo(0, y);
+    logStepFood(dk, id, !wasChecked);
     /* just added to the cart → put it in the pantry (unchecking never removes) */
     if (id.startsWith('sh:') && !wasChecked) drainOwed(dk);
   }));
