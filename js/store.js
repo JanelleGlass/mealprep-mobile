@@ -315,7 +315,9 @@ async function flushOnce(){
         const [k, v] = Object.entries(item.match)[0];
         const row = (S.tables[item.table] || []).find(r => r[k] === v);
         if (row) demoWrite(item.table, { id: row.id, ...item.patch });
-      } else demoWrite(item.table, item.row);
+      } else if (!(item.row.client_id && (S.tables[item.table] || []).some(r => r.client_id === item.row.client_id))){
+        demoWrite(item.table, item.row);   // like the live upsert: a client_id already saved is ignored
+      }
       sent.add(item);
     }
     S.outbox = S.outbox.filter(o => !sent.has(o)); saveOutbox(); S.onChange();
@@ -383,10 +385,15 @@ async function flushOnce(){
 export async function deleteLogEntry(clientId){
   const idx = S.outbox.findIndex(o => !o.op && o.row.client_id === clientId);
   if (idx >= 0){
+    /* a flush under way may already be sending it: let that finish, then
+       delete it from the server too, so a quick add-then-remove can't leave
+       the row behind */
+    const inFlight = flushing;
     S.outbox.splice(idx, 1);
     saveOutbox();
     S.onChange();
-    return;
+    if (!inFlight) return;
+    await inFlight;
   }
   if (demoMode()){ demoDeleteBy('food_log_entries', clientId); return; }
   if (!init()) throw new Error('not connected');

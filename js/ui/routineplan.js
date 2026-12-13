@@ -12,6 +12,10 @@
            tips: [],
            steps: [{ id: 'dev', t: 'Devotions', d: '', habit: 'devotions' }] } ] }
 
+   A step may also carry `food: { name, calories, protein_g, fiber_g, iron_mg,
+   is_plant }`: ticking it logs that food for the day (see routines.js). Steps
+   without it are plain checkboxes.
+
    Step ids are load-bearing: routines.log keys completion history by date + step
    id, so the seeded ids below must never change. New steps get a fresh 'u…' id,
    which can't collide with the seeded ids or the reserved '__steps', 'sh:' and
@@ -189,10 +193,11 @@ export function deleteRoutine(id){
   blob.save();
 }
 
-export function addStep(routineId, { t, d }){
+export function addStep(routineId, { t, d, food }){
   const r = routineById(routineId);
   if (!r) return null;
   const step = { id: uid('u'), t, d: d || '', habit: r.habit || '' };
+  if (food) step.food = food;
   (r.steps || (r.steps = [])).push(step);
   blob.save();
   return step;
@@ -200,7 +205,11 @@ export function addStep(routineId, { t, d }){
 export function updateStep(routineId, stepId, patch){
   const s = (routineById(routineId)?.steps || []).find(x => x.id === stepId);
   if (!s) return;
-  Object.assign(s, patch);
+  /* food: null takes the food off; the step keeps its id either way */
+  const { food, ...rest } = patch;
+  Object.assign(s, rest);
+  if (food) s.food = food;
+  else if (food === null) delete s.food;
   blob.save();
 }
 export function moveStep(routineId, stepId, dir){
