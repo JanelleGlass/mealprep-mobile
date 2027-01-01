@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { shoppingItems, weekUnits, cookUnits, mealUnit, cookedOn, weekDays, trackingOf, stockLevel,
-         setCooked, isCooked, cookDebts, settleDebt, recordTook } from '../js/shopping.js';
+         setCooked, isCooked, cookDebts, settleDebt, recordTook, splitShopping } from '../js/shopping.js';
 import { computeForMeal } from '../js/nutrition.js';
 
 const ING = [
@@ -204,4 +204,14 @@ test('stock items: listed only when low or out, never subtracted', () => {
   settle(plan, pantry);
   assert.equal(pantry.find(p => p.ingredient_id === 3).quantity, 5);
   assert.deepEqual(cookDebts(plan), []);
+});
+
+test('week list splits into buy, running low and already have, in order', () => {
+  const s = splitShopping([
+    { name: 'A', covered: true }, { name: 'B', covered: false },
+    { name: 'C', covered: false, optional: true }, { name: 'D', covered: true, got: true },
+    { name: 'E', covered: false },
+  ]);
+  const names = k => s[k].map(x => x.name).join('');
+  assert.deepEqual([names('buy'), names('low'), names('have')], ['BDE', 'C', 'A']);
 });

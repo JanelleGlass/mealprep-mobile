@@ -208,3 +208,11 @@ export function dropIfEmpty(plan, dk){
   if (d && !d.cook?.length && !d.prep?.length && !Object.keys(d.applied || {}).length
       && !Object.keys(d.cooked || {}).length && !d.week) delete plan[dk];
 }
+
+/* The week list in shopping order: what to buy (ticked ones stay put), then
+   staples running low, then what the pantry already covers. */
+export function splitShopping(items){
+  const out = { buy: [], low: [], have: [] };
+  for (const x of items) out[x.got ? 'buy' : x.covered ? 'have' : x.optional ? 'low' : 'buy'].push(x);
+  return out;
+}
