@@ -8,11 +8,12 @@ import { esc, dateKey, isToday, addDays, startOfWeek, MEAL_TYPES, ingredientById
 import { plannedMealHtml, bindPlannedButtons, mealsForDate } from './log.js';
 import { pickIngredient, confirmDialog } from './pickers.js';
 import { shopText, pantryNote } from './shoplist.js';
+import { splitShopping } from '../shopping.js';
 import { drainPantry } from './pantryledger.js';
 import { weekIsPlanned, weekShoppingFor, tickWeekItem, mealCookDay, cooked, markMealCooked,
          planReconcile, planIsDirty, planPush } from './cookplan.js';
 
-export const planState = { weekStart: startOfWeek(new Date()), shopOpen: false };
+export const planState = { weekStart: startOfWeek(new Date()), shopOpen: false, haveOpen: false };
 
 /* on tab open: send any unsent plan edits, pull the latest, settle what's owed */
 export async function planTabOpen(){
@@ -51,16 +52,20 @@ function cookedFoot(m){
 
 function weekShopHtml(ws){
   if (!weekIsPlanned(ws)) return '';
-  const items = weekShoppingFor(ws);
-  const buy = items.filter(x => x.got || (!x.covered && !x.optional)), got = buy.filter(x => x.got).length;
-  return collapsibleSection('weekshop', 'Shopping this week', planState.shopOpen,
-    `<div class="card taskList">${items.map(x => {
-      const { t, d, flag } = shopText(x);
-      return `<button type="button" class="taskRow${x.got ? ' done' : ''}${flag ? ' ' + flag : ''}" data-shop="${x.ingredient_id}" aria-pressed="${x.got}">
+  const { buy, low, have } = splitShopping(weekShoppingFor(ws));
+  const got = buy.filter(x => x.got).length;
+  const row = x => {
+    const { t, d, flag } = shopText(x);
+    return `<button type="button" class="taskRow${x.got ? ' done' : ''}${flag ? ' ' + flag : ''}" data-shop="${x.ingredient_id}" aria-pressed="${x.got}">
         <span class="box"></span>
         <span class="tText"><span class="tTitle">${esc(t)}</span>${d ? `<span class="tDesc">${esc(d)}</span>` : ''}</span>
       </button>`;
-    }).join('') || '<div class="empty">Nothing to buy for this week</div>'}${pantryNote()}</div>`,
+  };
+  return collapsibleSection('weekshop', 'Shopping this week', planState.shopOpen,
+    `<div class="card taskList">${[...buy, ...low].map(row).join('')
+      || '<div class="empty">Nothing to buy for this week</div>'}${pantryNote()}</div>${
+      have.length ? collapsibleSection('weekhave', 'Already have', planState.haveOpen,
+        `<div class="card taskList">${have.map(row).join('')}</div>`, { count: `${have.length}` }) : ''}`,
     { count: buy.length ? `${got} / ${buy.length}` : '✓' });
 }
 
@@ -92,6 +97,10 @@ export function renderPlan(){
   const redraw = () => { const y = window.scrollY; renderPlan(); window.scrollTo(0, y); };
   root.querySelector('[data-sec="weekshop"]')?.addEventListener('click', () => {
     planState.shopOpen = !planState.shopOpen;
+    redraw();
+  });
+  root.querySelector('[data-sec="weekhave"]')?.addEventListener('click', () => {
+    planState.haveOpen = !planState.haveOpen;
     redraw();
   });
   root.querySelectorAll('[data-shop]').forEach(b => b.addEventListener('click', () => {
