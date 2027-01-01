@@ -6,11 +6,12 @@ import { computeForMeal } from '../nutrition.js';
 import { esc, dateKey, isToday, addDays, startOfWeek, MEAL_TYPES, ingredientById,
          recipeById, openSheet, closeSheet, macroLine, collapsibleSection } from './common.js';
 import { plannedMealHtml, bindPlannedButtons, mealsForDate } from './log.js';
-import { pickIngredient, confirmDialog, askPutBack } from './pickers.js';
+import { pickIngredient, confirmDialog, askPutBack, askBatch, askUndoBatch } from './pickers.js';
 import { shopText, pantryNote } from './shoplist.js';
 import { splitShopping } from '../shopping.js';
 import { drainPantry } from './pantryledger.js';
 import { weekIsPlanned, weekShoppingFor, tickWeekItem, mealCookDay, cooked, markMealCooked, recookMeal,
+         batchOffer, markBatchCooked, cookedTogether, undoWholeBatch,
          planReconcile, planIsDirty, planPush } from './cookplan.js';
 
 export const planState = { weekStart: startOfWeek(new Date()), shopOpen: false, haveOpen: false };
@@ -53,6 +54,14 @@ export function openPlanWeek(weekStart){
 const mealKey = m => `meal:${m.id}`;
 const shortDay = dk => new Date(dk + 'T00:00:00').toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
 
+/* a batch reaches less than a week, so a weekday is enough */
+const weekday = dk => new Date(dk + 'T00:00:00').toLocaleDateString(undefined, { weekday: 'short' });
+const eats = m => Number(m.servings) > 0 ? Number(m.servings) : 1;
+const batchLabels = meals => meals.map(m => {
+  const dk = m.date.slice(0, 10), twice = meals.filter(x => x.date.slice(0, 10) === dk).length > 1;
+  return { label: weekday(dk) + (twice ? ' ' + MEAL_TYPES[m.meal_type] : ''), servings: eats(m) };
+});
+
 /* under a recipe-backed meal: its "mark cooked", or the cook day it's eaten
    from — that day's batches already carry these ingredients */
 function cookedFoot(m){
@@ -63,7 +72,7 @@ function cookedFoot(m){
     if (from) return `<div class="cSub">from the ${esc(shortDay(from))} cook</div>`;
   }
   return `<div class="quickRow cookedRow"><button type="button" class="quickChip${on ? ' on' : ''}" data-mealcooked="${m.id}" aria-pressed="${on}">${
-    on ? '✓ cooked · undo' : 'mark cooked'}</button></div>`;
+    on ? `✓ cooked${cookedTogether((m.date || '').slice(0, 10), mealKey(m)).length ? ' in a batch' : ''} · undo` : 'mark cooked'}</button></div>`;
 }
 
 function weekShopHtml(ws){
@@ -126,10 +135,20 @@ export function renderPlan(){
     redraw();
     drainPantry();
   }));
-  root.querySelectorAll('[data-mealcooked]').forEach(b => b.addEventListener('click', () => {
-    const meal = (cached('meals') || []).find(m => m.id === +b.getAttribute('data-mealcooked'));
-    if (!meal) return;
-    markMealCooked(meal, !cooked((meal.date || '').slice(0, 10), mealKey(meal)));
+  root.querySelectorAll('[data-mealcooked]').forEach(b => b.addEventListener('click', async () => {
+    const find = () => (cached('meals') || []).find(m => m.id === +b.getAttribute('data-mealcooked'));
+    const asked = find();
+    if (!asked) return;
+    const dk = (asked.date || '').slice(0, 10), key = mealKey(asked), on = !cooked(dk, key);
+    const offer = on ? batchOffer(asked) : null, mates = on ? [] : cookedTogether(dk, key);
+    const say = offer ? await askBatch(asked.title, batchLabels(offer), Number(recipeById(asked.recipe_id)?.servings) || 1)
+      : mates.length ? await askUndoBatch(asked.title, [...new Set(mates)].map(d => { const n = mates.filter(x => x === d).length; return weekday(d) + (n > 1 ? ` ×${n}` : ''); }).join(', ')) : 'one';
+    /* another device may have got here while the question was open */
+    const meal = find(), same = xs => JSON.stringify((xs || []).map(m => [m.id, eats(m)]));
+    if (say === null || !meal || cooked(dk, key) === on || (offer && say !== 'one' && same(batchOffer(meal)) !== same(offer))){ redraw(); return; }
+    if (say === 'one') markMealCooked(meal, on);
+    else if (on) markBatchCooked(offer, say);
+    else undoWholeBatch(dk, key);
     redraw();
     drainPantry();
   }));

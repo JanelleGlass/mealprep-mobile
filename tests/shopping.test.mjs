@@ -3,7 +3,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { shoppingItems, weekUnits, cookUnits, mealUnit, cookedOn, weekDays, trackingOf, stockLevel,
-         setCooked, isCooked, cookDebts, settleDebt, recordTook, splitShopping, sweepUndone, mergePlan } from '../js/shopping.js';
+         setCooked, isCooked, cookDebts, settleDebt, recordTook, splitShopping, sweepUndone, mergePlan, batchMeals, splitBatch, cookBatch, batchDays,
+         undoBatch, setMealCooked, releaseExtras, dayUnits } from '../js/shopping.js';
 import { computeForMeal } from '../js/nutrition.js';
 
 const ING = [
@@ -259,4 +260,141 @@ test('merge: undo here and amounts recorded there both count', () => {
 test('merge with no common copy keeps both sides', () => {
   const out = mergePlan({}, { a: { applied: { 1: 1 } } }, { b: { applied: { 2: 2 } } });
   assert.deepEqual(out, { a: { applied: { 1: 1 } }, b: { applied: { 2: 2 } } });
+});
+
+/* ---------- one pot over several days ---------- */
+const SAT = '2027-01-02', NEXT = '2027-01-03', MON2 = '2027-01-04', TUE2 = '2027-01-05';
+const pot = days => days.map((d, i) => meal(20 + i, d, { recipe_id: 10 }));
+const shelf = () => [{ ingredient_id: 1, quantity: 10 }, { ingredient_id: 2, quantity: 1000 }];
+const left = pantry => pantry.slice(0, 2).map(p => p.quantity);
+const on = (plan, meals) => meals.filter(m => isCooked(plan, m.date, `meal:${m.id}`)).map(m => m.id);
+const week = (plan, ws, meals, pantry = [], got = {}) => list(weekUnits(plan, ws, meals, recipeById), { plan, pantry, got });
+const start = (plan, m, meals, servings) => cookBatch(plan, batchMeals(m, plan, meals), servings, recipeById);
+
+test('a batch covers the planned days across a week end, and leaves both lists', () => {
+  const meals = pot([SAT, NEXT, MON2, TUE2]), plan = {}, pantry = shelf();
+  assert.equal(item(week(plan, NEXT, meals), 2).need, 300);
+  start(plan, meals[0], meals, 4); settle(plan, pantry);
+  assert.deepEqual(left(pantry), [8, 600]);
+  assert.deepEqual(on(plan, meals), [20, 21, 22, 23]);
+  for (const ws of [WEEK, NEXT]) assert.deepEqual(week(plan, ws, meals, pantry), []);
+  assert.deepEqual(batchDays(plan, MON2, 'meal:22'), [SAT, NEXT, MON2, TUE2]);
+  undoBatch(plan, MON2, 'meal:22'); settle(plan, pantry);
+  assert.deepEqual(left(pantry), [10, 1000]);
+  assert.deepEqual(plan, {});
+});
+
+test('who a batch covers: the tapped meal first, then the days in order, and what is over', () => {
+  const ids = ({ fed, unfed, extra }) => [fed.map(m => m.id), unfed.map(m => m.id), extra];
+  const lunch = meal(1, SAT, { recipe_id: 10 }), dinner = meal(2, SAT, { recipe_id: 10, meal_type: 2, servings: 2 });
+  const sun = meal(3, NEXT, { recipe_id: 10, servings: 2 }), all = [sun, dinner, lunch];
+  assert.deepEqual(batchMeals(dinner, {}, all).map(m => m.id), [2, 1, 3]);
+  assert.deepEqual(ids(splitBatch(batchMeals(dinner, {}, all), 2)), [[2], [1, 3], 0]);
+  assert.deepEqual(ids(splitBatch(batchMeals(dinner, {}, all), 4)), [[2, 1], [3], 1]);
+  assert.deepEqual(ids(splitBatch(batchMeals(dinner, {}, all), 8)), [[2, 1, 3], [], 3]);
+});
+
+test('extra servings leave the pantry too, and come back with the last of the batch', () => {
+  const meals = pot([SAT, NEXT]), plan = {}, pantry = shelf();
+  start(plan, meals[0], meals, 8); settle(plan, pantry);
+  assert.deepEqual(left(pantry), [6, 200]);
+  for (const ws of [WEEK, NEXT]) assert.deepEqual(week(plan, ws, meals, pantry), []);
+  assert.deepEqual(dayUnits(plan, SAT, recipeById), [], 'not on a cook day’s own list');
+  setMealCooked(plan, mealUnit(meals[0], recipeById), false); settle(plan, pantry);
+  assert.deepEqual(left(pantry), [6.5, 300], 'just that day');
+  setMealCooked(plan, mealUnit(meals[1], recipeById), false); settle(plan, pantry);
+  assert.deepEqual(left(pantry), [10, 1000]);
+  assert.deepEqual(plan, {});
+});
+
+test('what the whole-batch question offers', () => {
+  const meals = pot([SAT, NEXT, MON2]), ids = (m, plan = {}, ms = meals) => batchMeals(m, plan, ms)?.map(x => x.id) ?? null;
+  assert.equal(ids(meals[2]), null, 'nothing after it');
+  assert.deepEqual(ids(meals[1]), [21, 22], 'only from that day on');
+  assert.equal(ids(meal(40, SAT)), null, 'an ad-hoc meal');
+  const one = {}; setCooked(one, mealUnit(meals[1], recipeById), true);
+  assert.deepEqual(ids(meals[0], one), [20, 22], 'not one already cooked');
+  assert.equal(ids(meals[0], { [NEXT]: { cook: [{ r: 10, m: 1 }] } }), null, 'not ones a cook day covers');
+  assert.equal(ids(meals[0], {}, [meals[0], meal(41, '2027-01-09', { recipe_id: 10 })]), null, 'not a week later');
+});
+
+test('a batch meal deleted after cooking still counts in the week it was bought for', () => {
+  const meals = pot([SAT, NEXT]), plan = {}, pantry = [{ ingredient_id: 2, quantity: 200 }];
+  start(plan, meals[0], meals, 2); settle(plan, pantry);
+  const now = [meals[0], meal(50, TUE2, { recipe_id: 10 })];
+  const x = item(week(plan, NEXT, now, pantry, { 2: 100 }), 2);
+  assert.deepEqual([x.got, x.have, x.need], [false, 0, 100]);
+});
+
+test('changing the recipe’s servings afterwards changes nothing about a cooked batch', () => {
+  const meals = pot([SAT, NEXT]), plan = {}, pantry = shelf();
+  start(plan, meals[0], meals, 2); settle(plan, pantry);
+  const half = id => ({ ...recipeById(id), servings: 4 });
+  assert.deepEqual(on(plan, meals), [20, 21]);
+  assert.ok(!list(weekUnits(plan, NEXT, meals, half), { plan, pantry }).some(x => x.ingredient_id === 2 && !x.covered));
+  settle(plan, pantry); assert.deepEqual(left(pantry), [9, 800]);
+});
+
+test('a second pot started from the same meal is kept apart from what is left of the first', () => {
+  const meals = pot([SAT, NEXT]), plan = {}, pantry = shelf();
+  start(plan, meals[0], meals, 3); settle(plan, pantry);
+  setMealCooked(plan, mealUnit(meals[0], recipeById), false); settle(plan, pantry);
+  meals.push(meal(30, MON2, { recipe_id: 10 }));
+  start(plan, meals[0], meals, 4); settle(plan, pantry);
+  assert.equal(left(pantry)[1], 1000 - 200 - 400);
+  undoBatch(plan, SAT, 'meal:20'); settle(plan, pantry);
+  assert.equal(left(pantry)[1], 800);
+  assert.deepEqual(on(plan, meals), [21]);
+});
+
+test('two devices: a batch marked on both with different amounts ends at one of them', () => {
+  for (const [a, b] of [[8, 3], [3, 8]]){
+    const meals = pot([SAT, NEXT]), mine = {}, theirs = {}, pantry = shelf();
+    start(theirs, meals[0], meals, a); settle(theirs, pantry);
+    start(mine, meals[0], meals, b);
+    const plan = mergePlan({}, mine, theirs); settle(plan, pantry); settle(plan, pantry);
+    assert.equal(left(pantry)[1], 1000 - 100 * b, `${a} then ${b}`);
+    assert.equal(batchDays(plan, SAT, 'meal:20').length, 2);
+    undoBatch(plan, SAT, 'meal:20'); settle(plan, pantry);
+    assert.deepEqual([left(pantry)[1], plan], [1000, {}]);
+  }
+});
+
+test('undone one day each on two devices: the extra comes back too', () => {
+  const meals = pot([SAT, NEXT]), base = {}, pantry = shelf();
+  start(base, meals[0], meals, 6); settle(base, pantry);
+  const a = structuredClone(base), b = structuredClone(base);
+  setMealCooked(a, mealUnit(meals[0], recipeById), false);
+  setMealCooked(b, mealUnit(meals[1], recipeById), false);
+  const plan = mergePlan(base, a, b);
+  assert.equal(releaseExtras(plan), true); settle(plan, pantry);
+  assert.deepEqual([left(pantry), plan], [[10, 1000], {}]);
+});
+
+test('an older version lost the batch ids: the extra stays until the last meal goes', () => {
+  const meals = pot([SAT, NEXT]), plan = {}, pantry = shelf();
+  start(plan, meals[0], meals, 6); settle(plan, pantry);
+  for (const m of meals) delete plan[m.date].cooked[`meal:${m.id}`].b;
+  setMealCooked(plan, mealUnit(meals[0], recipeById), false); settle(plan, pantry);
+  assert.equal(left(pantry)[1], 500);
+  setMealCooked(plan, mealUnit(meals[1], recipeById), false); settle(plan, pantry);
+  assert.deepEqual([left(pantry), plan], [[10, 1000], {}]);
+});
+
+test('two devices, amounts that cover different days: one of them stands', () => {
+  for (const [a, b] of [[5, 6], [6, 5], [2, 9], [9, 2]]){
+    const meals = pot([SAT, NEXT, MON2]).map(m => ({ ...m, servings: 2 })), mine = {}, theirs = {};
+    const pantry = [{ ingredient_id: 1, quantity: 50 }, { ingredient_id: 2, quantity: 5000 }];
+    start(theirs, meals[0], meals, a); settle(theirs, pantry);
+    start(mine, meals[0], meals, b);
+    const plan = mergePlan({}, mine, theirs); settle(plan, pantry); settle(plan, pantry);
+    assert.equal(left(pantry)[1], 5000 - 100 * b, `${a} then ${b}`);
+  }
+});
+
+test('extra servings marked offline do not untick what was bought', () => {
+  const meals = pot([WEEK, '2026-12-28']), plan = {}, pantry = [{ ingredient_id: 2, quantity: 200 }];
+  start(plan, meals[0], meals, 4);
+  const x = item(week(plan, WEEK, meals, pantry, { 2: 200 }), 2);
+  assert.deepEqual([x.got, x.need], [true, 200]);
 });

@@ -4,6 +4,7 @@ import { cached, searchNutrition, saveNutrition } from '../store.js';
 import { esc, PANTRY_CATEGORIES } from './common.js';
 import { tryConvertToGrams, labelToNutritionRow } from '../nutrition.js';
 import { openIngredientEditor } from './pantry.js';
+import { splitBatch } from '../shopping.js';
 
 function overlay(html){
   const ov = document.createElement('div');
@@ -207,6 +208,56 @@ export function confirmDialog(text, { title = 'Are you sure?', yes = 'yes, delet
     ov.querySelector('#cfYes').addEventListener('click', () => { ov.remove(); resolve(true); });
   });
 }
+
+/* three ways out: resolves 'one', 'all' or null */
+function askOneOrAll({ title, body, one, all, onOpen = () => {} }){
+  return new Promise(resolve => {
+    const ov = overlay(`<h2>${esc(title)}</h2>${body}
+      <div class="btnRow"><button class="cancel" id="oaOne">${esc(one)}</button><button class="save" id="oaAll">${esc(all)}</button></div>
+      <div class="btnRow"><button class="cancel" id="oaCancel">cancel</button></div>`);
+    for (const [id, v] of [['oaOne', 'one'], ['oaAll', 'all'], ['oaCancel', null]])
+      ov.querySelector('#' + id).addEventListener('click', () => { ov.remove(); resolve(v); });
+    onOpen(ov);
+  });
+}
+
+/* Was it one meal or the whole pot? meals: [{ label, servings }], the one that
+   was tapped first; makes: servings in the full recipe. Resolves 'one', the
+   number of servings made, or null. */
+export async function askBatch(name, meals, makes){
+  const planned = meals.reduce((a, m) => a + m.servings, 0), least = meals[0].servings;
+  const list = xs => esc(xs.map(m => m.label).join(', '));
+  let made = planned;
+  const pick = await askOneOrAll({ title: 'Just this meal, or the whole batch?', one: 'just this meal', all: 'whole batch',
+    body: `<p>"${esc(name)}" is planned for ${list(meals)}.</p>
+      <span class="miniLabel">servings you made</span>
+      <input type="number" id="baMade" aria-label="servings you made" min="${least}" step="0.25" value="${planned}">
+      <div class="quickRow">
+        <button type="button" class="quickChip" data-made="${planned}">as planned: ${planned}</button>
+        ${makes !== planned && makes >= least ? `<button type="button" class="quickChip" data-made="${makes}">full recipe: ${makes}</button>` : ''}
+      </div>
+      <p id="baNote" aria-live="polite" style="margin-top:10px;"></p>`,
+    onOpen(ov){
+      const input = ov.querySelector('#baMade');
+      const note = () => {
+        made = Math.max(least, Math.round((parseFloat(input.value) || 0) * 4) / 4);
+        const { fed, unfed, extra } = splitBatch(meals, made);
+        ov.querySelector('#baNote').innerHTML = `The whole batch covers ${list(fed)}.`
+          + (unfed.length ? ` Not enough for ${list(unfed)}, so that stays on the shopping list.` : '')
+          + (extra ? ` ${extra} extra: to eat those this week too, cancel and plan them first.` : '');
+      };
+      input.addEventListener('input', note);
+      input.addEventListener('change', () => { note(); input.value = made; });
+      ov.querySelectorAll('[data-made]').forEach(b => b.addEventListener('click', () => { input.value = b.getAttribute('data-made'); note(); }));
+      note();
+    } });
+  return pick === 'all' ? made : pick;
+}
+
+/* undoing a meal that was cooked with others: resolves 'one', 'all' or null */
+export const askUndoBatch = (name, days) => askOneOrAll({ title: 'Undo just this meal, or the whole batch?',
+  body: `<p>"${esc(name)}" was cooked as one batch (${esc(days)}). What you undo goes back in the pantry.</p>`,
+  one: 'just this meal', all: 'whole batch' });
 
 /* asked when something marked cooked is taken off the plan */
 export const askPutBack = name => confirmDialog(

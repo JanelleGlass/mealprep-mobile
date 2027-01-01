@@ -86,7 +86,9 @@ function removedUnits(plan, dk, units){
   return Object.entries(plan[dk]?.cooked || {})
     .filter(([key, c]) => c.on && Number(c.m) > 0 && !live.has(key))
     .map(([key, c]) => ({ dk, key, scale: c.m,
-      lines: Object.entries(c.need).map(([id, q]) => ({ ingredient_id: +id, quantity: q / c.m })) }));
+      /* extra servings nobody shopped for: they count once they have taken something */
+      lines: Object.entries(c.need).filter(([id]) => !isExtra(key) || c.took[id] !== undefined)
+        .map(([id, q]) => ({ ingredient_id: +id, quantity: q / c.m })) }));
 }
 
 /* everything one cook day's own list needs */
@@ -197,8 +199,9 @@ export function settleBack(plan, { dk, week, ingredient_id }){
 }
 
 /* ---------- cooked ledger ----------
-   plan[dk].cooked[key] = { on, m, r?, need: {id: qty}, took: {id: qty}, next? }
-   m is the unit's scale and r a planned meal's recipe.
+   plan[dk].cooked[key] = { on, m, r?, b?, need: {id: qty}, took: {id: qty}, next? }
+   m is the unit's scale and r a planned meal's recipe. b ties together what was
+   cooked as one batch (see below).
    `on` is what you asked for, `took` is what has really left the pantry. They
    differ while offline; cookDebts() is the difference. Each ingredient is
    settled at most once, and undo returns exactly what was taken.
@@ -220,6 +223,7 @@ export function setCooked(plan, unit, on){
   if (!was || empty(was.took)) all[unit.key] = { on: true, ...uses, took: {} };
   else if (sameNeed(was.need, need)){ Object.assign(was, uses, { on: true }); delete was.next; }
   else { was.on = false; was.next = uses; }
+  if (unit.b !== undefined) all[unit.key].b = unit.b; else delete all[unit.key].b;
 }
 function needOf(unit){
   const need = {};
@@ -262,6 +266,82 @@ export const isCooked = (plan, dk, key) => {
   const c = plan[dk]?.cooked?.[key];
   return !!c && (!!c.on || !!c.next);
 };
+
+/* ---------- one batch over several days ----------
+   Cooking the whole pot marks each day it covers, every one with its own share,
+   so an edit, a delete or another week's list treats them like any cooked meal.
+   They carry an id (b) made from the meal it was marked from, to be undone together.
+   Servings made beyond those days are an entry of their own. */
+const dayOf = meal => (meal.date || '').slice(0, 10);
+const eats = meal => Number(meal.servings) > 0 ? Number(meal.servings) : 1;
+const EXTRA = 'meal:extra:';               // 'meal:' keeps it off a cook day's own list
+const extraKey = b => EXTRA + b;
+const isExtra = key => key.startsWith(EXTRA);
+
+/* The meals that could come from the same pot as this one: itself, then the
+   same recipe planned from that day on, neither cooked nor covered by a cook
+   day. Null when there are no others. */
+export function batchMeals(meal, plan, meals){
+  if (meal.recipe_id == null) return null;
+  const n = dayNo(dayOf(meal));
+  const others = meals.filter(m => m.id !== meal.id && m.recipe_id != null && +m.recipe_id === +meal.recipe_id
+      && dayNo(dayOf(m)) >= n && dayNo(dayOf(m)) <= n + LEFTOVER_DAYS
+      && !cookedOn(m, plan) && !isCooked(plan, dayOf(m), `meal:${m.id}`))
+    .sort((a, b) => dayOf(a).localeCompare(dayOf(b)) || (a.meal_type || 0) - (b.meal_type || 0) || a.id - b.id);
+  return others.length ? [meal, ...others] : null;
+}
+/* who eats from a pot of that many servings, in order, and what's left over */
+export function splitBatch(meals, servings){
+  const fed = [], unfed = [];
+  let extra = servings;
+  for (const m of meals){
+    if (eats(m) <= extra + EPS){ extra -= eats(m); fed.push(m); } else unfed.push(m);
+  }
+  return { fed, unfed, extra: extra > EPS ? r4(extra) : 0 };
+}
+export function cookBatch(plan, meals, servings, recipeById){
+  const { fed, extra } = splitBatch(meals, servings);
+  let b = `${meals[0].id}`;
+  while (batchEntries(plan, b).length) b += '+';      // part of an earlier pot is still on
+  for (const m of fed) setCooked(plan, { ...mealUnit(m, recipeById), b }, true);
+  const unit = mealUnit({ ...meals[0], servings: extra }, recipeById);
+  if (extra && unit.lines.length) setCooked(plan, { ...unit, key: extraKey(b), b }, true);
+}
+const batchEntries = (plan, b) => b == null ? [] : Object.entries(plan).flatMap(([dk, day]) =>
+  Object.entries(day.cooked || {}).filter(([key, c]) => c.b === b && isCooked(plan, dk, key)).map(([key]) => ({ dk, key })));
+/* the days still cooked together with this one (itself included); [] if it was
+   cooked by itself */
+export function batchDays(plan, dk, key){
+  const days = batchEntries(plan, plan[dk]?.cooked?.[key]?.b).filter(e => !isExtra(e.key)).map(e => e.dk);
+  return days.length > 1 ? days.sort() : [];
+}
+export function undoBatch(plan, dk, key){
+  for (const e of batchEntries(plan, plan[dk]?.cooked?.[key]?.b)) setCooked(plan, e, false);
+}
+/* Extra servings go back once none of the meals they were cooked with is still
+   marked cooked: the last one undone here, on another device, or by an older
+   version that doesn't know about them. One of those can also lose the b of a
+   meal, so a meal without any may belong; one cooked by itself has b: null. */
+export function releaseExtras(plan){
+  let changed = false;
+  for (const [dk, day] of Object.entries(plan)) for (const [key, c] of Object.entries(day.cooked || {})){
+    if (!isExtra(key) || !isCooked(plan, dk, key)) continue;
+    const b = key.slice(EXTRA.length), r = (c.next || c).r, n = dayNo(dk);
+    const held = Object.entries(plan).some(([d, x]) => Object.entries(x.cooked || {}).some(([k, e]) =>
+      !isExtra(k) && isCooked(plan, d, k) && (e.b === b
+        || (e.b === undefined && (e.next || e).r === r && dayNo(d) >= n && dayNo(d) <= n + LEFTOVER_DAYS))));
+    if (!held){ setCooked(plan, { dk, key }, false); changed = true; }
+  }
+  return changed;
+}
+/* Mark a meal, or change what a cooked one uses. It stays in its batch while
+   it's still that recipe. */
+export function setMealCooked(plan, unit, on){
+  const was = plan[unit.dk]?.cooked?.[unit.key];
+  const stays = was && isCooked(plan, unit.dk, unit.key) && (was.next || was).r === unit.r;
+  setCooked(plan, { ...unit, b: stays ? was.b : null }, on);
+  releaseExtras(plan);
+}
 
 /* what still has to be taken out ('take') or put back ('give') */
 export function cookDebts(plan){
@@ -313,7 +393,7 @@ export function recordTook(plan, debt, took){
   }
   delete c.took[id];
   if (c.on || !empty(c.took)) return;
-  if (c.next) plan[dk].cooked[key] = { on: true, ...c.next, took: {} };
+  if (c.next) plan[dk].cooked[key] = { on: true, ...c.next, ...(c.b !== undefined && { b: c.b }), took: {} };
   else dropEntry(plan, dk, key);
 }
 
@@ -347,10 +427,17 @@ function mergeCooked(b, m, t){
     const took = Object.fromEntries(Object.entries(c.took || {}).filter(([id]) => b.took?.[id] === undefined));
     return empty(took) ? undefined : { on: false, m: c.m, need: c.need, took };
   }
-  const shape = c => c && { on: c.on, m: c.m, r: c.r, need: c.need, next: c.next };
-  const s = same(shape(m), shape(b)) ? t : m;
+  const shape = c => c && { on: c.on, m: c.m, r: c.r, b: c.b, need: c.need, next: c.next };
+  const s = same(shape(m), shape(b)) ? t : m, o = s === m ? t : m;
+  /* both marked it, with different amounts, and only the other one has taken
+     its own yet: that goes back before these come out */
+  if (s.on && o.on && !same(s.need, o.need) && empty(b?.took) && empty(s.took) && !empty(o.took)){
+    const next = { m: s.m, need: s.need, ...(s.r !== undefined && { r: s.r }) };
+    return { on: false, m: o.m, need: o.need, took: o.took, next, ...(s.b !== undefined && { b: s.b }) };
+  }
   const out = { on: s.on, m: s.m, need: s.need, took: mergeMap(b?.took, m.took, t.took, pick) };
   if (s.r !== undefined) out.r = s.r;
+  if (s.b !== undefined) out.b = s.b;
   if (s.next) out.next = s.next;
   return out;
 }
@@ -369,7 +456,21 @@ const mergeDeep = (b, m, t) => {
   return empty(out) ? undefined : out;
 };
 
+/* The same pot marked on both devices with different amounts: mine stands, so
+   days or extra servings only theirs has are undone, not added on top. */
+function onePot(base, mine, theirs){
+  const ids = p => new Set(Object.entries(p || {}).flatMap(([dk, d]) => Object.entries(d?.cooked || {})
+    .filter(([key, c]) => c.b != null && isCooked(p, dk, key)).map(([, c]) => c.b)));
+  const old = ids(base), my = ids(mine), both = [...ids(theirs)].filter(b => my.has(b) && !old.has(b));
+  if (!both.length) return theirs;
+  const out = structuredClone(theirs);
+  for (const [dk, d] of Object.entries(out)) for (const [key, c] of Object.entries(d?.cooked || {}))
+    if (both.includes(c.b) && !mine[dk]?.cooked?.[key]) setCooked(out, { dk, key }, false);
+  return out;
+}
+
 export function mergePlan(base, mine, theirs){
+  theirs = onePot(base, mine, theirs);
   const out = mergeMap(base, mine, theirs, (b, m, t) => mergeMap(b, m, t, (bv, mv, tv, k) => {
     if (COOK_SLOTS.includes(k)) return mergeList(bv, mv, tv);
     if (k === 'cooked'){
