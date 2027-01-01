@@ -6,6 +6,7 @@ import { renderPlan, wirePlanTab, planTabOpen } from './ui/plan.js';
 import { renderRecipes } from './ui/recipes.js';
 import { renderPantry, wirePantryTab } from './ui/pantry.js';
 import { renderRoutines, routinesFocusToday } from './ui/routines.js';
+import { planReconcile } from './ui/cookplan.js';
 import { drainPantry } from './ui/pantryledger.js';
 import { renderTasks, tasksOpen } from './ui/tasks.js';
 import { renderSettings, openConnectOverlay, openSignInOverlay, wireOverlays } from './ui/settings.js';
@@ -80,6 +81,7 @@ if ('serviceWorker' in navigator){
   if (!user){ openSignInOverlay(); return; }
   onAuthChange(u => { if (!u) openSignInOverlay(); });
   await refreshAll();
+  planReconcile();   // tabs that don't pull the plan themselves start from the latest
   renderActive();
   drainPantry();   // anything ticked or cooked offline last time
 })();

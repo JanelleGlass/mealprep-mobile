@@ -3,7 +3,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { shoppingItems, weekUnits, cookUnits, mealUnit, cookedOn, weekDays, trackingOf, stockLevel,
-         setCooked, isCooked, cookDebts, settleDebt, recordTook, splitShopping } from '../js/shopping.js';
+         setCooked, isCooked, cookDebts, settleDebt, recordTook, splitShopping, sweepUndone, mergePlan } from '../js/shopping.js';
 import { computeForMeal } from '../js/nutrition.js';
 
 const ING = [
@@ -157,6 +157,7 @@ test('cooked and undone while offline never touches the pantry', () => {
   setCooked(plan, u, true);
   setCooked(plan, u, false);
   assert.deepEqual(cookDebts(plan), []);
+  assert.equal(sweepUndone(plan), true);
   assert.deepEqual(plan, {});
 });
 
@@ -214,4 +215,48 @@ test('week list splits into buy, running low and already have, in order', () => 
   ]);
   const names = k => s[k].map(x => x.name).join('');
   assert.deepEqual([names('buy'), names('low'), names('have')], ['BDE', 'C', 'A']);
+});
+
+/* ---------- two devices ---------- */
+const entry = (on, took, extra) => ({ on, m: 1, need: { 1: 3, 2: 5 }, took, ...extra });
+const withCooked = c => c ? { '2026-12-28': { cooked: { 'meal:5': c } } } : {};
+
+test('merge keeps what each side changed', () => {
+  const base = { '2026-12-27': { week: { got: { 1: 3 }, applied: { 1: 3 } } },
+    '2027-01-01': { cook: [{ r: 10, m: 1 }, { r: 11, m: 1 }] } };
+  const mine = structuredClone(base), theirs = structuredClone(base);
+  mine['2026-12-27'].week.got[2] = 5;
+  mine['2027-01-01'].cook = [{ r: 11, m: 1 }];           // removed 10
+  theirs['2026-12-27'].week.got[1] = false;
+  theirs['2027-01-01'].cook.push({ r: 12, m: 2 });
+  const out = mergePlan(base, mine, theirs);
+  assert.deepEqual(out['2026-12-27'].week, { got: { 1: false, 2: 5 }, applied: { 1: 3 } });
+  assert.deepEqual(out['2027-01-01'].cook, [{ r: 11, m: 1 }, { r: 12, m: 2 }]);
+});
+
+test('merge: a day cleared here stays cleared, unless the other side added to it', () => {
+  const base = { '2027-01-01': { cook: [{ r: 10, m: 1 }] } };
+  assert.deepEqual(mergePlan(base, {}, base), {});
+  assert.deepEqual(mergePlan(base, {}, { '2027-01-01': { cook: [{ r: 10, m: 1 }], applied: { 1: 4 } } }),
+    { '2027-01-01': { cook: [], applied: { 1: 4 } } });
+});
+
+test('merge: undone here while the other device was taking it out gives that back, once', () => {
+  const base = withCooked(entry(true, {}));
+  assert.deepEqual(cookDebts(mergePlan(base, {}, withCooked(entry(true, { 1: 3 })))).map(d => [d.kind, d.ingredient_id, d.qty]),
+    [['give', 1, 3]]);
+  /* both undid it; the other one already gave back what the base knew about */
+  const taken = withCooked(entry(true, { 1: 3 }));
+  assert.deepEqual(mergePlan(taken, withCooked(entry(false, { 1: 3 })), {}), {});
+});
+
+test('merge: undo here and amounts recorded there both count', () => {
+  const out = mergePlan(withCooked(entry(true, {})), withCooked(entry(false, {})), withCooked(entry(true, { 1: 3, 2: 5 })));
+  assert.equal(isCooked(out, '2026-12-28', 'meal:5'), false);
+  assert.equal(cookDebts(out).length, 2);
+});
+
+test('merge with no common copy keeps both sides', () => {
+  const out = mergePlan({}, { a: { applied: { 1: 1 } } }, { b: { applied: { 2: 2 } } });
+  assert.deepEqual(out, { a: { applied: { 1: 1 } }, b: { applied: { 2: 2 } } });
 });

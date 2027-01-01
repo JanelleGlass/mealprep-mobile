@@ -197,12 +197,18 @@ export function pickCategory(current, opts = {}){
   });
 }
 
-export function confirmDialog(text){
+/* resolves true for the yes button, false for the other */
+export function confirmDialog(text, { title = 'Are you sure?', yes = 'yes, delete', no = 'cancel' } = {}){
   return new Promise(resolve => {
     const ov = overlay(`
-      <h2>Are you sure?</h2><p>${esc(text)}</p>
-      <div class="btnRow"><button class="cancel" id="cfNo">cancel</button><button class="save" id="cfYes">yes, delete</button></div>`);
+      <h2>${esc(title)}</h2><p>${esc(text)}</p>
+      <div class="btnRow"><button class="cancel" id="cfNo">${esc(no)}</button><button class="save" id="cfYes">${esc(yes)}</button></div>`);
     ov.querySelector('#cfNo').addEventListener('click', () => { ov.remove(); resolve(false); });
     ov.querySelector('#cfYes').addEventListener('click', () => { ov.remove(); resolve(true); });
   });
 }
+
+/* asked when something marked cooked is taken off the plan */
+export const askPutBack = name => confirmDialog(
+  `"${name}" is marked cooked, so its ingredients were taken out of the pantry. Put them back?`,
+  { title: 'Was it really cooked?', yes: 'not cooked, put back', no: 'it was cooked' });
