@@ -21,7 +21,8 @@
 import { cached } from '../store.js';
 import { createSyncedBlob } from '../syncblob.js';
 import { dateKey, startOfDay, startOfWeek, ingredientById, recipeById } from './common.js';
-import { shoppingItems, cookUnits, dayUnits, mealUnit, weekUnits, weekDays, cookedOn, setCooked, isCooked, cookedDiffers,
+import { shoppingItems, cookUnits, dayUnits, mealUnit, weekUnits, weekDays, cookedOn, setCooked, setMealCooked, isCooked,
+         batchMeals, batchDays, cookBatch, undoBatch, releaseExtras, cookedDiffers,
          cookDebts, settleDebt, recordTook, sweepUndone, dropIfEmpty, mergePlan, TOL,
          noteStockTick, untickStock, retickStock, stockBacks, settleBack } from '../shopping.js';
 
@@ -209,7 +210,19 @@ export function markRecipeCooked(dk, key, on){
   plan.save();
 }
 export function markMealCooked(meal, on){
-  setCooked(plan.get(), mealUnit(meal, recipeById), on);
+  setMealCooked(plan.get(), mealUnit(meal, recipeById), on);
+  plan.save();
+}
+/* the planned meals this one could be cooked together with, itself first, or null */
+export const batchOffer = meal => batchMeals(meal, plan.get(), mealRows());
+/* meals: from batchOffer. servings: how much was made */
+export function markBatchCooked(meals, servings){
+  cookBatch(plan.get(), meals, servings, recipeById);
+  plan.save();
+}
+export const cookedTogether = (dk, key) => batchDays(plan.get(), dk, key);
+export function undoWholeBatch(dk, key){
+  undoBatch(plan.get(), dk, key);
   plan.save();
 }
 
@@ -220,7 +233,7 @@ export function markMealCooked(meal, on){
 export function recookMeal(meal){
   const unit = mealUnit(meal, recipeById);
   if (!cookedDiffers(plan.get(), unit)) return false;
-  setCooked(plan.get(), unit, !mealCookDay(meal));
+  setMealCooked(plan.get(), unit, !mealCookDay(meal));
   plan.save();
   return true;
 }
@@ -245,7 +258,11 @@ export function planSettleBack(b){
 }
 
 /* ---------- sync surface for routines.js ---------- */
-export const planReconcile = () => plan.reconcile();
+export function planReconcile(){
+  const changed = plan.reconcile();
+  if (releaseExtras(plan.get())) plan.save();
+  return changed;
+}
 export const planChangedRemotely = () => plan.changedRemotely();
 export const planPush = () => plan.push();
 export const planIsDirty = () => plan.isDirty();

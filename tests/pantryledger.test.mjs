@@ -15,7 +15,7 @@ register('data:text/javascript,' + encodeURIComponent(`
     return t && spec.startsWith('.') ? { ...r, url: r.url + t[0] } : r;
   }`));
 
-const WEEK = '2026-12-27', MON = '2026-12-28', TUE = '2026-12-29', FRI = '2027-01-01';
+const WEEK = '2026-12-27', MON = '2026-12-28', TUE = '2026-12-29', THU = '2026-12-31', FRI = '2027-01-01';
 const clone = x => structuredClone(x);
 let run = 0;
 
@@ -469,6 +469,31 @@ test('a second window looking at the plan keeps the first one’s unsent edit st
   assert.equal(reopened.cooked(MON, 'meal:5'), true);
 });
 
+test('undo at any moment of a whole batch being saved gives everything back', async () => {
+  const moments = await everyMoment(async ({ n, step, arm }) => {
+    const ms = [meal(5, FRI, 10), meal(6, '2027-01-03', 10), meal(7, '2027-01-04', 10)];
+    const a = await app({ meals: ms, pantry: { 1: 20, 2: 20, 3: 20 }, step });
+    arm(() => { a.undoWholeBatch(FRI, 'meal:5'); a.drainPantry(); });
+    a.markBatchCooked(a.batchOffer(ms[0]), 4); await a.drainPantry();
+    arm(null); await a.settle();
+    if (a.cooked(FRI, 'meal:5')){ assert.equal(a.qty(1), 8); return; }
+    assert.deepEqual([a.qty(1), a.qty(2), a.qty(3)], [20, 20, 20], `undo at step ${n}`);
+    assert.deepEqual(a.remotePlan(), {}, `nothing left behind, step ${n}`);
+  });
+  assert.ok(moments > 15, `only ${moments} moments`);
+});
+
+test('bought offline for next week, then cooked this week as a batch: both reach the pantry', async () => {
+  const ms = [meal(5, FRI, 11), meal(6, '2027-01-03', 11)], a = await app({ meals: ms, pantry: { 1: 4 } });
+  a.nav.onLine = false;
+  a.tickWeekItem('2027-01-03', { ...need(a, 1, '2027-01-03') });
+  a.srv.db.pantry_items[0].quantity = 3;
+  a.markBatchCooked(a.batchOffer(ms[0]), 2);
+  a.goOnline(); await a.settle();
+  assert.equal(a.qty(1), 0);
+  assert.equal(need(a, 1, '2027-01-03').due, false);
+});
+
 /* ---------- random taps, failures and lost replies ----------
    More with: SEEDS=2000 FROM=0 node --test tests/pantryledger.test.mjs */
 const SEEDS = +process.env.SEEDS || 60, FROM = +process.env.FROM || 0;
@@ -482,6 +507,52 @@ const shaky = (rnd, on) => (t, op) => {
 };
 /* let the app get a random number of steps further */
 const aWhile = async rnd => { for (let i = rnd(40); i > 0; i--) await null; if (!rnd(3)) await new Promise(r => setImmediate(r)); };
+
+test('editing a meal of a batch: it swaps its own share, and the extra goes with the last one', async () => {
+  const ms = [meal(5, FRI, 11), meal(6, '2027-01-03', 11)], a = await app({ meals: ms, pantry: { 1: 30, 2: 30, 3: 30 } });
+  a.markBatchCooked(a.batchOffer(ms[0]), 4); await a.settle();
+  assert.equal(a.qty(1), 18);
+  assert.equal(a.recookMeal({ ...ms[0], servings: 2 }), true); await a.settle();
+  assert.equal(a.qty(1), 15);
+  assert.equal(a.cookedTogether(FRI, 'meal:5').length, 2, 'still in the batch');
+  a.recookMeal({ ...ms[0], recipe_id: 10 }); await a.settle();
+  assert.deepEqual([a.qty(1), a.qty(2)], [18, 27]);
+  assert.deepEqual(a.cookedTogether(FRI, 'meal:5'), [], 'another recipe is not');
+  a.recookMeal({ ...ms[1], recipe_id: 10 }); await a.settle();
+  assert.deepEqual([a.qty(1), a.qty(2)], [24, 24]);
+});
+
+test('random whole batches, undone and edited around: the pantry matches', async () => {
+  for (let seed = FROM; seed < FROM + SEEDS; seed++){
+    const rnd = randomFrom(seed + 501), on = { now: false };
+    const ms = [THU, FRI, '2027-01-02', '2027-01-03', '2027-01-04'].map((d, i) => meal(i + 1, d, 10));
+    const a = await app({ meals: ms, pantry: { 1: 1000, 2: 1000, 3: 1000 }, fail: shaky(rnd, on) });
+    on.now = true;
+    const pots = [], did = [], key = m => `meal:${m.id}`;       // pots: { ids, extra }
+    const drop = id => { for (const p of pots) p.ids = p.ids.filter(x => x !== id); };
+    for (let i = 0; i < 14; i++){
+      if (rnd(8) === 0) a.nav.onLine = !a.nav.onLine;
+      const m = ms[rnd(ms.length)], mine = pots.find(p => p.ids.includes(m.id)), offer = a.batchOffer(m);
+      assert.equal(a.cooked(m.date, key(m)), !!mine, `seed ${seed}: ${did.join('; ')}`);
+      if (mine && rnd(2)){ a.undoWholeBatch(m.date, key(m)); if (mine.tied) mine.ids = []; did.push(`undo all from ${m.id}`); }
+      else if (mine){ a.markMealCooked(m, false); drop(m.id); did.push(`undo ${m.id}`); }
+      else if (rnd(3) && offer){
+        const made = 1 + rnd(7), n = Math.min(made, offer.length);
+        a.markBatchCooked(offer, made);
+        pots.push({ ids: offer.slice(0, n).map(x => x.id), extra: made - n, tied: true }); did.push(`batch ${m.id} x${made}`);
+      } else { a.markMealCooked(m, true); pots.push({ ids: [m.id], extra: 0 }); did.push(`cook ${m.id}`); }
+      a.drainPantry();
+      await aWhile(rnd);
+    }
+    on.now = false; a.nav.onLine = true;
+    await a.settle();
+    const servings = pots.filter(p => p.ids.length).reduce((n, p) => n + p.ids.length + p.extra, 0);
+    assert.deepEqual([1, 2, 3].map(a.qty), [1, 2, 3].map(() => 1000 - 3 * servings), `seed ${seed}: ${did.join('; ')}`);
+    const open = ms.filter(m => !a.cooked(m.date, key(m)));     // the lists ask for exactly these
+    for (const ws of [WEEK, '2027-01-03'])
+      assert.equal(need(a, 1, ws)?.need ?? 0, 3 * open.filter(m => (m.date >= '2027-01-03') === (ws !== WEEK)).length, `seed ${seed} ${ws}`);
+  }
+});
 
 test('random cooking, undoing, editing and deleting: the pantry matches the plan', async () => {
   for (let seed = FROM; seed < FROM + SEEDS; seed++){
