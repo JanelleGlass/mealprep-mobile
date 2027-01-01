@@ -63,11 +63,33 @@ function setCache(name, rows){
   } catch { /* quota — keep in memory only */ }
 }
 
+/* A read returns 1000 rows at most, and these two are ordered oldest first, so
+   the ones cut off would be the newest. */
+const PAGED = new Set(['meals', 'food_log_entries']);
+const PAGE = 1000;
+async function readAll(name){
+  const query = () => TABLE_QUERIES[name](client.from(name));
+  if (!PAGED.has(name)) return query();
+  const rows = [];
+  for (;;){
+    const { data, error } = await query().order('id').range(rows.length, rows.length + PAGE - 1);
+    if (error) return { error };
+    rows.push(...data);
+    if (data.length < PAGE) return { data: rows };
+  }
+}
+
+/* Reads can come back out of order; one that started before a read we already
+   have is older, and must not replace it. */
+const asked = {}, landed = {};
 export async function refresh(name){
   if (demoMode()) return demoRefresh(name);
   if (!init()) return null;
-  const { data, error } = await TABLE_QUERIES[name](client.from(name));
+  const n = asked[name] = (asked[name] || 0) + 1;
+  const { data, error } = await readAll(name);
   if (error) throw new Error(`${name}: ${error.message}`);
+  if (n < (landed[name] || 0)) return S.tables[name];
+  landed[name] = n;
   setCache(name, data);
   return data;
 }
@@ -110,7 +132,8 @@ export async function deleteRow(table, id){
   if (!init()) throw new Error('not connected');
   const { error } = await client.from(table).delete().eq('id', id);
   if (error) throw new Error(error.message);
-  await refresh(table);
+  /* the delete landed — a failed read-back must not surface as a failed delete */
+  try { await refresh(table); } catch { setCache(table, (cached(table) || []).filter(r => r.id !== id)); }
   S.onChange();
 }
 

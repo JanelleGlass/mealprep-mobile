@@ -10,14 +10,14 @@ import { taskKey, findTask, toggleTask, dueLabel, openTaskSheet } from './tasks.
 import { nextTaskDay } from '../taskdates.js';
 import { itemsFor, itemTicked, toggleItem, itemDetail, spotRating, rateSpot, RATING_LEGEND } from '../practice.js';
 import { createSyncedBlob } from '../syncblob.js';
-import { confirmDialog } from './pickers.js';
+import { confirmDialog, askPutBack } from './pickers.js';
 import { drainPantry, pantrySync } from './pantryledger.js';
 import { openPlanWeek } from './plan.js';
 import { shopText, pantryNote } from './shoplist.js';
 import { trackingOf } from '../shopping.js';
 import { skippedDates, entriesForDate } from './log.js';
 import { SLOTS, entriesFor, removeRecipe, shoppingFor, prunePlan, weekKeyOf, weekIsPlanned,
-         weekShoppingFor, markApplied, cookKey, cooked, markRecipeCooked,
+         weekShoppingFor, tickDayStock, cookKey, cooked, markRecipeCooked,
          planReconcile, planChangedRemotely, planPush, planIsDirty } from './cookplan.js';
 import { HABIT_RULE, WEEK_ORDER, DAY_ABBR, allRoutines, routineById, routinesForDow,
          stepsForDow, addRoutine, updateRoutine, setRoutineHabit, deleteRoutine, addStep, updateStep,
@@ -983,9 +983,10 @@ export function renderRoutines(){
     /* just added to the cart → put it in the pantry (unchecking never removes) */
     if (id.startsWith('sh:')){
       const ing = +id.slice(3);
-      if (!wasChecked) drainOwed(dk);
-      /* restocking is a state, not an amount: ticking it again may set it again */
-      else if (trackingOf(ingredientById(ing) || {}) === 'stock') markApplied(dk, ing, 0);
+      /* a staple is a level, not an amount: unticking puts the old one back */
+      const stock = trackingOf(ingredientById(ing) || {}) === 'stock';
+      if (stock) tickDayStock(dk, ing, !wasChecked);
+      if (stock || !wasChecked) drainOwed(dk);
     }
   }));
   /* to-dos write to the tasks table through the outbox, which repaints via
@@ -1030,9 +1031,13 @@ export function renderRoutines(){
   });
   root.querySelectorAll('[data-rmrec]').forEach(b => b.addEventListener('click', async () => {
     const [slot, rid] = b.getAttribute('data-rmrec').split(':');
-    if (!(await confirmDialog(`Remove "${b.getAttribute('data-rname')}" from this day?`))) return;
+    if (!(await confirmDialog(`Remove "${b.getAttribute('data-rname')}" from this day?`, { yes: 'yes, remove' }))) return;
+    const key = cookKey(slot, +rid);
+    const putBack = cooked(dk, key) && await askPutBack(b.getAttribute('data-rname'));
     removeRecipe(dk, slot, +rid);
+    if (putBack) markRecipeCooked(dk, key, false);
     renderRoutines();
+    if (putBack) drainOwed(dk);
   }));
   root.querySelector('#stepsChk').addEventListener('click', () => {
     const y = window.scrollY;

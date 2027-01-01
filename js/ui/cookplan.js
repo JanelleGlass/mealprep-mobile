@@ -21,11 +21,12 @@
 import { cached } from '../store.js';
 import { createSyncedBlob } from '../syncblob.js';
 import { dateKey, startOfDay, startOfWeek, ingredientById, recipeById } from './common.js';
-import { shoppingItems, cookUnits, mealUnit, weekUnits, weekDays, cookedOn, setCooked, isCooked,
-         cookDebts, settleDebt, recordTook, dropIfEmpty } from '../shopping.js';
+import { shoppingItems, cookUnits, dayUnits, mealUnit, weekUnits, weekDays, cookedOn, setCooked, isCooked, cookedDiffers,
+         cookDebts, settleDebt, recordTook, sweepUndone, dropIfEmpty, mergePlan, TOL,
+         noteStockTick, untickStock, retickStock, stockBacks, settleBack } from '../shopping.js';
 
 const plan = createSyncedBlob({
-  prefKey: 'CookPlan', localKey: 'cookplan.data', dirtyKey: 'cookplan.dirty',
+  prefKey: 'CookPlan', localKey: 'cookplan.data', dirtyKey: 'cookplan.dirty', merge: mergePlan,
 });
 
 export const SLOTS = { cook: { dow: 5, label: 'cook for Sabbath' },
@@ -109,10 +110,20 @@ export function weekIsPlanned(ws){
 
 /* isShopChecked(ingredientId) -> bool, supplied by the routines log */
 export function shoppingFor(dk, isShopChecked = () => false){
+  return weekIsPlanned(weekKeyOf(dk)) ? [] : dayItems(dk, isShopChecked);
+}
+/* what that list still owes the pantry. Also once the week has been planned and
+   its own list took over, for whatever was ticked before that */
+export function dayOwed(dk, isShopChecked){
+  const ws = weekKeyOf(dk), planned = weekIsPlanned(ws), got = plan.get()[ws]?.week?.got || {};
+  return dayItems(dk, isShopChecked).filter(x => x.due && !(planned && got[x.ingredient_id] !== undefined));
+}
+function dayItems(dk, isShopChecked){
   const data = plan.get();
-  if (!data[dk] || weekIsPlanned(weekKeyOf(dk))) return [];
-  return shoppingItems({ units: cookUnits(data, dk, recipeById), plan: data, ingredientById,
-    pantry: pantryRows(), tick: isShopChecked, credit: id => data[dk].applied?.[id] });
+  if (!data[dk]) return [];
+  return shoppingItems({ units: dayUnits(data, dk, recipeById), plan: data, ingredientById,
+    pantry: pantryRows(), tick: isShopChecked, credit: id => data[dk].applied?.[id],
+    back: id => data[dk].back?.[id] });
 }
 
 /* week ticks live in the plan blob, under the week's Sunday:
@@ -128,8 +139,9 @@ export function weekShoppingFor(ws){
   };
   const credit = id => week.applied?.[id] ?? carried(id);
   return shoppingItems({ units: weekUnits(data, ws, mealRows(), recipeById), plan: data, ingredientById,
-    pantry: pantryRows(), credit,
-    tick: (id, total) => Number(week.got?.[id] ?? credit(id) ?? 0) >= total - 1e-6 && week.got?.[id] !== false });
+    pantry: pantryRows(), credit, back: id => week.back?.[id],
+    bought: id => Number(week.got?.[id]) || 0,
+    tick: (id, total) => Number(week.got?.[id] ?? credit(id) ?? 0) >= total - TOL && week.got?.[id] !== false });
 }
 
 function weekOf(ws){
@@ -142,10 +154,23 @@ function weekOf(ws){
 }
 
 export function tickWeekItem(ws, item){
-  const week = weekOf(ws);
-  week.got[item.ingredient_id] = item.got ? false : item.total;
-  /* restocking is a state, not an amount: ticking it again may set it again */
-  if (item.got && item.stock) week.applied[item.ingredient_id] = 0;
+  const week = weekOf(ws), id = item.ingredient_id;
+  week.got[id] = item.got ? false : item.total;
+  if (item.stock){
+    if (item.got){
+      /* ticked on a cook day's list before this week had planned meals */
+      const day = weekDays(ws).map(dk => plan.get()[dk]).find(d => d?.was?.[id] !== undefined);
+      if (day){ if (week.was?.[id] === undefined) noteStockTick(week, id, day.was[id]); delete day.was[id]; }
+      untickStock(week, id);
+    } else retickStock(week, id);
+  }
+  plan.save();
+}
+
+/* the same for a staple on a cook day's own list (the tick itself lives in the
+   routines log) */
+export function tickDayStock(dk, ingredientId, on){
+  (on ? retickStock : untickStock)((plan.get()[dk] ??= {}), ingredientId);
   plan.save();
 }
 
@@ -153,14 +178,21 @@ export function tickWeekItem(ws, item){
 export const weeksWithTicks = () => Object.keys(plan.get()).filter(k => plan.get()[k].week);
 
 /* ---------- pantry ledger ---------- */
-export function markApplied(dk, ingredientId, total){
+/* level: for a staple, the one the tick replaced */
+export function markApplied(dk, ingredientId, total, level){
   const day = plan.get()[dk] || (plan.get()[dk] = {});
   const applied = day.applied || (day.applied = {});
   applied[ingredientId] = total;
+  if (level) noteStockTick(day, ingredientId, level);
   plan.save();
 }
-export function markWeekApplied(ws, ingredientId, total){
-  weekOf(ws).applied[ingredientId] = total;
+export function markWeekApplied(ws, ingredientId, total, level){
+  const week = weekOf(ws);
+  week.applied[ingredientId] = total;
+  if (level){
+    noteStockTick(week, ingredientId, level);
+    if (week.got[ingredientId] === false) untickStock(week, ingredientId);   // unticked meanwhile
+  }
   plan.save();
 }
 
@@ -181,10 +213,34 @@ export function markMealCooked(meal, on){
   plan.save();
 }
 
+/* After a cooked meal was edited: if it now uses something else, the pantry
+   gets the old amounts back and gives the new ones, unless a cook day already
+   covers it. Compared with what was recorded, not with the meal as it was, so
+   a save that failed halfway is caught up by the next one. */
+export function recookMeal(meal){
+  const unit = mealUnit(meal, recipeById);
+  if (!cookedDiffers(plan.get(), unit)) return false;
+  setCooked(plan.get(), unit, !mealCookDay(meal));
+  plan.save();
+  return true;
+}
+
 export const planCookDebts = () => cookDebts(plan.get());
 export const previewDebt = settleDebt;
 export function planSettleDebt(debt, took){
   recordTook(plan.get(), debt, took);
+  plan.save();
+}
+export function planSweep(){ if (sweepUndone(plan.get())) plan.save(); }
+
+/* remember the level a staple's tick is about to replace */
+export function planNoteStock(dk, week, ingredientId, level){
+  noteStockTick(week ? weekOf(dk) : (plan.get()[dk] ??= {}), ingredientId, level);
+  plan.save();
+}
+export const planStockBacks = () => stockBacks(plan.get());
+export function planSettleBack(b){
+  settleBack(plan.get(), b);
   plan.save();
 }
 

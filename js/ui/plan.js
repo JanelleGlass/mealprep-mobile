@@ -6,11 +6,11 @@ import { computeForMeal } from '../nutrition.js';
 import { esc, dateKey, isToday, addDays, startOfWeek, MEAL_TYPES, ingredientById,
          recipeById, openSheet, closeSheet, macroLine, collapsibleSection } from './common.js';
 import { plannedMealHtml, bindPlannedButtons, mealsForDate } from './log.js';
-import { pickIngredient, confirmDialog } from './pickers.js';
+import { pickIngredient, confirmDialog, askPutBack } from './pickers.js';
 import { shopText, pantryNote } from './shoplist.js';
 import { splitShopping } from '../shopping.js';
 import { drainPantry } from './pantryledger.js';
-import { weekIsPlanned, weekShoppingFor, tickWeekItem, mealCookDay, cooked, markMealCooked,
+import { weekIsPlanned, weekShoppingFor, tickWeekItem, mealCookDay, cooked, markMealCooked, recookMeal,
          planReconcile, planIsDirty, planPush } from './cookplan.js';
 
 export const planState = { weekStart: startOfWeek(new Date()), shopOpen: false, haveOpen: false };
@@ -22,9 +22,25 @@ export async function planTabOpen(){
     if (planIsDirty()) await planPush();
     await Promise.all(['user_preferences', 'meals', 'pantry_items'].map(refresh));
   } catch { /* offline — local copy stands */ }
-  if (document.getElementById('tab-plan').classList.contains('active')) S.onChange();
+  if (document.getElementById('tab-plan').classList.contains('active')){
+    const y = window.scrollY;
+    S.onChange();
+    window.scrollTo(0, y);
+  }
   drainPantry();
 }
+
+/* Back in the app with this tab still showing: pick up what another device did
+   while it was asleep. Waking fires both events, hence the guard. */
+let waking = false;
+async function planResume(){
+  if (waking || !navigator.onLine || document.visibilityState !== 'visible'
+      || !document.getElementById('tab-plan').classList.contains('active')) return;
+  waking = true;
+  try { await planTabOpen(); } finally { waking = false; }
+}
+document.addEventListener('visibilitychange', planResume);
+window.addEventListener('focus', planResume);
 
 /* jump here from a cook day, with the week's list open */
 export function openPlanWeek(weekStart){
@@ -219,7 +235,13 @@ function openMealSheet(meal, date, mealType){
     body.querySelector('#msCancel')?.addEventListener('click', closeSheet);
     body.querySelector('#msDelete')?.addEventListener('click', async () => {
       if (!(await confirmDialog(`Delete "${draft.title}" from the plan? Logged entries keep their macros.`))) return;
-      await deleteRow('meals', draft.id);
+      const wasCooked = cooked(date, mealKey(meal));
+      const putBack = wasCooked && await askPutBack(draft.title);
+      /* first, and whatever becomes of the delete: it wasn't cooked */
+      if (putBack) markMealCooked(meal, false);
+      try { await deleteRow('meals', draft.id); }
+      catch (err) { document.getElementById('msPreview').textContent = 'delete failed: ' + err.message; return; }
+      finally { if (putBack) drainPantry(); }
       closeSheet(); renderPlan();
     });
     body.querySelector('#msSave').addEventListener('click', async () => {
@@ -233,6 +255,8 @@ function openMealSheet(meal, date, mealType){
           servings: quarter(draft.servings), recipe_id: draft.recipe_id,
         });
         const mealId = draft.id ?? saved.id;
+        if (meal && recookMeal({ ...meal, servings: quarter(draft.servings), recipe_id: draft.recipe_id,
+          ingredients: isRecipe ? [] : draft.rows.filter(r => r.quantity > 0) })) drainPantry();
         await replaceChildren('meal_ingredients', 'meal_id', mealId,
           isRecipe ? [] : draft.rows.filter(r => r.quantity > 0).map(r => ({ ingredient_id: r.ingredient_id, quantity: r.quantity })));
         await refresh('meals');
