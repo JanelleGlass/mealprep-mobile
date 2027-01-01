@@ -1,37 +1,113 @@
-/* Plan tab: week view with per-slot planning, meal editor sheet (recipe-backed
-   or ad-hoc), edit/delete of existing meals. */
+/* Plan tab: the week's shopping list, week view with per-slot planning, mark
+   cooked, meal editor sheet (recipe-backed or ad-hoc), edit/delete of existing
+   meals. */
 import { cached, upsertRow, deleteRow, replaceChildren, refresh, S } from '../store.js';
 import { computeForMeal } from '../nutrition.js';
-import { esc, dateKey, isToday, addDays, startOfWeek, MEAL_TYPES, buildMealCalc, ingredientById,
-         recipeById, openSheet, closeSheet, macroLine } from './common.js';
+import { esc, dateKey, isToday, addDays, startOfWeek, MEAL_TYPES, ingredientById,
+         recipeById, openSheet, closeSheet, macroLine, collapsibleSection } from './common.js';
 import { plannedMealHtml, bindPlannedButtons, mealsForDate } from './log.js';
 import { pickIngredient, confirmDialog } from './pickers.js';
+import { shopText, pantryNote } from './shoplist.js';
+import { drainPantry } from './pantryledger.js';
+import { weekIsPlanned, weekShoppingFor, tickWeekItem, mealCookDay, cooked, markMealCooked,
+         planReconcile, planIsDirty, planPush } from './cookplan.js';
 
-export const planState = { weekStart: startOfWeek(new Date()) };
+export const planState = { weekStart: startOfWeek(new Date()), shopOpen: false };
+
+/* on tab open: send any unsent plan edits, pull the latest, settle what's owed */
+export async function planTabOpen(){
+  renderPlan();
+  try {
+    if (planIsDirty()) await planPush();
+    await Promise.all(['user_preferences', 'meals', 'pantry_items'].map(refresh));
+  } catch { /* offline — local copy stands */ }
+  if (document.getElementById('tab-plan').classList.contains('active')) S.onChange();
+  drainPantry();
+}
+
+/* jump here from a cook day, with the week's list open */
+export function openPlanWeek(weekStart){
+  planState.weekStart = weekStart;
+  planState.shopOpen = true;
+  document.querySelector('.tabBtn[data-tab="plan"]').click();
+  window.scrollTo(0, 0);
+}
+
+const mealKey = m => `meal:${m.id}`;
+const shortDay = dk => new Date(dk + 'T00:00:00').toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
+
+/* under a recipe-backed meal: its "mark cooked", or the cook day it's eaten
+   from — that day's batches already carry these ingredients */
+function cookedFoot(m){
+  const on = cooked((m.date || '').slice(0, 10), mealKey(m));
+  if (!on){
+    if (m.recipe_id == null || !recipeById(m.recipe_id)) return '';
+    const from = mealCookDay(m);
+    if (from) return `<div class="cSub">from the ${esc(shortDay(from))} cook</div>`;
+  }
+  return `<div class="quickRow cookedRow"><button type="button" class="quickChip${on ? ' on' : ''}" data-mealcooked="${m.id}" aria-pressed="${on}">${
+    on ? '✓ cooked · undo' : 'mark cooked'}</button></div>`;
+}
+
+function weekShopHtml(ws){
+  if (!weekIsPlanned(ws)) return '';
+  const items = weekShoppingFor(ws);
+  const buy = items.filter(x => x.got || (!x.covered && !x.optional)), got = buy.filter(x => x.got).length;
+  return collapsibleSection('weekshop', 'Shopping this week', planState.shopOpen,
+    `<div class="card taskList">${items.map(x => {
+      const { t, d, flag } = shopText(x);
+      return `<button type="button" class="taskRow${x.got ? ' done' : ''}${flag ? ' ' + flag : ''}" data-shop="${x.ingredient_id}" aria-pressed="${x.got}">
+        <span class="box"></span>
+        <span class="tText"><span class="tTitle">${esc(t)}</span>${d ? `<span class="tDesc">${esc(d)}</span>` : ''}</span>
+      </button>`;
+    }).join('') || '<div class="empty">Nothing to buy for this week</div>'}${pantryNote()}</div>`,
+    { count: buy.length ? `${got} / ${buy.length}` : '✓' });
+}
 
 export function renderPlan(){
-  const start = planState.weekStart;
+  planReconcile();
+  const start = planState.weekStart, ws = dateKey(start);
   const end = addDays(start, 6);
   document.getElementById('planWeekLabel').textContent =
     start.toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) + ' – ' +
     end.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
   const root = document.getElementById('planDays');
-  let html = '';
+  let html = weekShopHtml(ws);
   for (let i = 0; i < 7; i++){
     const d = addDays(start, i);
     const key = dateKey(d);
     const meals = mealsForDate(key);
-    const planned = new Set(meals.map(m => m.meal_type));
-    const addBtns = MEAL_TYPES.map((t, ti) => planned.has(ti) ? '' :
+    /* always all of them: a slot can hold several meals (curry + slaw) */
+    const addBtns = MEAL_TYPES.map((t, ti) =>
       `<button class="quickChip" data-add="${key}|${ti}">+ ${t}</button>`).join('');
     html += `<div class="planDay">
       <div class="planDayHead">${d.toLocaleDateString(undefined, { weekday: 'long' })}<span class="sub">${key}${isToday(d) ? ' · today' : ''}</span></div>
-      ${meals.map(m => plannedMealHtml(m, { editable: true })).join('')}
+      ${meals.map(m => plannedMealHtml(m, { editable: true, foot: cookedFoot(m) })).join('')}
       <div class="quickRow">${addBtns}</div>
     </div>`;
   }
   root.innerHTML = html;
   bindPlannedButtons(root, renderPlan);
+  /* repaint without moving the page under the thumb */
+  const redraw = () => { const y = window.scrollY; renderPlan(); window.scrollTo(0, y); };
+  root.querySelector('[data-sec="weekshop"]')?.addEventListener('click', () => {
+    planState.shopOpen = !planState.shopOpen;
+    redraw();
+  });
+  root.querySelectorAll('[data-shop]').forEach(b => b.addEventListener('click', () => {
+    const item = weekShoppingFor(ws).find(x => x.ingredient_id === +b.getAttribute('data-shop'));
+    if (!item) return;
+    tickWeekItem(ws, item);
+    redraw();
+    drainPantry();
+  }));
+  root.querySelectorAll('[data-mealcooked]').forEach(b => b.addEventListener('click', () => {
+    const meal = (cached('meals') || []).find(m => m.id === +b.getAttribute('data-mealcooked'));
+    if (!meal) return;
+    markMealCooked(meal, !cooked((meal.date || '').slice(0, 10), mealKey(meal)));
+    redraw();
+    drainPantry();
+  }));
   root.querySelectorAll('[data-add]').forEach(b => b.addEventListener('click', () => {
     const [date, type] = b.getAttribute('data-add').split('|');
     openMealSheet(null, date, +type);
@@ -41,6 +117,9 @@ export function renderPlan(){
     if (meal) openMealSheet(meal, (meal.date || '').slice(0, 10), meal.meal_type);
   }));
 }
+
+/* servings go in quarter steps; blank or nonsense is 1 */
+const quarter = v => Math.max(0.25, Math.round((parseFloat(v) || 1) * 4) / 4);
 
 /* draft: { id?, date, meal_type, title, servings, recipe_id, rows:[{ingredient_id, quantity}] } */
 function openMealSheet(meal, date, mealType){
@@ -67,12 +146,12 @@ function openMealSheet(meal, date, mealType){
           ${recipes.map(r => `<option value="${r.id}" ${draft.recipe_id === r.id ? 'selected' : ''}>${esc(r.name)}</option>`).join('')}
         </select>
         <span class="miniLabel">servings you'll eat</span>
-        <input type="number" id="msServings" min="0" step="0.5" value="${draft.servings}">`
+        <input type="number" id="msServings" min="0.25" step="0.25" value="${draft.servings}">`
       : `
         <span class="miniLabel">title</span>
         <input type="text" id="msTitle" value="${esc(draft.title)}" placeholder="e.g. leftovers bowl">
         <span class="miniLabel">servings</span>
-        <input type="number" id="msServings" min="0" step="1" value="${draft.servings}">
+        <input type="number" id="msServings" min="0.25" step="0.25" value="${draft.servings}">
         <span class="miniLabel">ingredients</span>
         <div id="msRows">${draft.rows.map((r, i) => {
           const ing = ingredientById(r.ingredient_id);
@@ -112,7 +191,7 @@ function openMealSheet(meal, date, mealType){
       if (r) draft.title = r.name;
       preview();
     });
-    body.querySelector('#msServings').addEventListener('change', e => { draft.servings = parseFloat(e.target.value) || 1; preview(); });
+    body.querySelector('#msServings').addEventListener('change', e => { draft.servings = quarter(e.target.value); e.target.value = draft.servings; preview(); });
     body.querySelector('#msTitle')?.addEventListener('input', e => { draft.title = e.target.value; });
     body.querySelectorAll('.qtyIn').forEach(inp => inp.addEventListener('change', () => {
       draft.rows[+inp.getAttribute('data-i')].quantity = parseFloat(inp.value) || 0;
@@ -142,7 +221,7 @@ function openMealSheet(meal, date, mealType){
         const saved = await upsertRow('meals', {
           ...(draft.id ? { id: draft.id } : {}),
           date: draft.date, meal_type: draft.meal_type, title,
-          servings: Math.max(1, Math.round(draft.servings)), recipe_id: draft.recipe_id,
+          servings: quarter(draft.servings), recipe_id: draft.recipe_id,
         });
         const mealId = draft.id ?? saved.id;
         await replaceChildren('meal_ingredients', 'meal_id', mealId,

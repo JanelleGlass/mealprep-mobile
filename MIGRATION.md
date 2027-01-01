@@ -59,6 +59,16 @@ after the numbered files above. They are safe to re-run.
 - `010_drop_pantry_category.sql` — drops the old `pantry_items.category`, which
   009 left behind as its backup. Refuses to run until 009 has carried every
   section across, so run it only once the lists look right.
+- `015_meal_servings_numeric.sql` — makes `meals.servings` numeric, needed
+  before the Plan tab can save 1.5 servings.
+- `016_stock_tracking.sql` — adds `ingredients.tracking` and
+  `pantry_items.stock_level`, needed before a staple can be marked have / low /
+  out, or switched between that and a count.
+
+A script that inserts rows with explicit ids has to reset that table's identity
+counter afterwards, the way `005_finish.sql` does, or the app's next insert
+collides: `select setval(pg_get_serial_sequence('ingredients', 'id'),
+coalesce((select max(id) from ingredients), 0) + 1, false);`
 
 ## Troubleshooting
 

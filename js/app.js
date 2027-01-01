@@ -2,10 +2,11 @@
 import { cfg, currentUser, onAuthChange } from './supa.js';
 import { S, refreshAll } from './store.js';
 import { renderLog, wireLogTab } from './ui/log.js';
-import { renderPlan, wirePlanTab } from './ui/plan.js';
+import { renderPlan, wirePlanTab, planTabOpen } from './ui/plan.js';
 import { renderRecipes } from './ui/recipes.js';
 import { renderPantry, wirePantryTab } from './ui/pantry.js';
 import { renderRoutines, routinesFocusToday } from './ui/routines.js';
+import { drainPantry } from './ui/pantryledger.js';
 import { renderTasks, tasksOpen } from './ui/tasks.js';
 import { renderSettings, openConnectOverlay, openSignInOverlay, wireOverlays } from './ui/settings.js';
 import { closeSheet } from './ui/common.js';
@@ -50,6 +51,7 @@ document.querySelectorAll('.tabBtn').forEach(b => b.addEventListener('click', ()
   document.querySelectorAll('.tabBtn').forEach(x => x.classList.toggle('active', x === b));
   document.querySelectorAll('.tab').forEach(x => x.classList.toggle('active', x.id === 'tab-' + activeTab));
   if (activeTab === 'tasks') tasksOpen();   // renders, then pulls whatever Claude changed
+  else if (activeTab === 'plan') planTabOpen();
   else renderActive();
 }));
 
@@ -79,4 +81,5 @@ if ('serviceWorker' in navigator){
   onAuthChange(u => { if (!u) openSignInOverlay(); });
   await refreshAll();
   renderActive();
+  drainPantry();   // anything ticked or cooked offline last time
 })();

@@ -6,6 +6,7 @@ import { esc, COOKING_UNITS, PANTRY_CATEGORIES, ingredientById, openSheet, close
 import { pickIngredient, pickNutrition, pickCategory, confirmDialog,
          customFoodEditor } from './pickers.js';
 import { tryConvertToGrams, conversionBasis } from '../nutrition.js';
+import { trackingOf, defaultTracking, stockLevel, STOCK_LEVELS } from '../shopping.js';
 
 const seg = { mode: 'pantry' };
 /* Ingredients list: show only the ones with no nutrition link */
@@ -121,7 +122,9 @@ export function renderPantry(){
       .filter(x => x.ing).sort((a, b) => a.ing.name.localeCompare(b.ing.name));
     const rowHtml = ({ p, ing }) =>
       `<div class="listRow"><span data-cat="${ing.id}" style="cursor:pointer;">${esc(ing.name)}</span>
-        <span class="qty"><input type="number" class="qtyIn" data-p="${p.id}" step="0.5" value="${p.quantity}"> ${esc(ing.unit)}
+        <span class="qty">${trackingOf(ing) === 'stock'
+          ? STOCK_LEVELS.map(l => `<button type="button" class="quickChip lvl${stockLevel(p) === l ? ' on' : ''}" data-lvl="${p.id}|${l}" aria-pressed="${stockLevel(p) === l}">${l}</button>`).join('')
+          : `<input type="number" class="qtyIn" data-p="${p.id}" step="0.5" value="${p.quantity}"> ${esc(ing.unit)}`}
         <button class="del" data-rmp="${p.id}">✕</button></span></div>`;
     root.innerHTML = (items.length
       ? byCategory(items, x => x.ing.category).map(([cat, xs]) =>
@@ -134,6 +137,12 @@ export function renderPantry(){
     root.querySelectorAll('.qtyIn').forEach(inp => inp.addEventListener('change', async () => {
       try { await upsertRow('pantry_items', { id: +inp.getAttribute('data-p'), quantity: parseFloat(inp.value) || 0 }); }
       catch (err) { inp.style.outline = '2px solid var(--iron)'; }
+    }));
+    root.querySelectorAll('[data-lvl]').forEach(b => b.addEventListener('click', async () => {
+      const [id, level] = b.getAttribute('data-lvl').split('|');
+      const y = window.scrollY;
+      try { await upsertRow('pantry_items', { id: +id, stock_level: level }); renderPantry(); window.scrollTo(0, y); }
+      catch (err) { b.style.outline = '2px solid var(--iron)'; }
     }));
     root.querySelectorAll('[data-rmp]').forEach(b => b.addEventListener('click', async () => {
       await deleteRow('pantry_items', +b.getAttribute('data-rmp'));
@@ -151,7 +160,8 @@ export function renderPantry(){
       const ing = await pickIngredient({ allowCreate: true });
       if (!ing) return;
       const existing = (cached('pantry_items') || []).find(p => p.ingredient_id === ing.id);
-      if (existing) await addToPantry(ing.id, 1);         // already stocked: one more
+      if (existing && trackingOf(ing) === 'stock') await upsertRow('pantry_items', { id: existing.id, stock_level: 'have' });
+      else if (existing) await upsertRow('pantry_items', { id: existing.id, quantity: (+existing.quantity || 0) + 1 });   // already stocked: one more
       else {
         /* only ask where it goes if the ingredient isn't filed yet */
         if (!ing.category){
@@ -234,16 +244,6 @@ export function renderPantry(){
   }
 }
 
-/* Add to what's on hand: bump an existing row, or create one. Online-only
-   (upsertRow throws when offline) — callers own the retry. The section comes
-   from the ingredient, so a row created here is already filed. */
-export async function addToPantry(ingredientId, qty){
-  if (!(qty > 0)) return;
-  const existing = (cached('pantry_items') || []).find(p => p.ingredient_id === ingredientId);
-  if (existing) await upsertRow('pantry_items', { id: existing.id, quantity: (+existing.quantity || 0) + qty });
-  else await upsertRow('pantry_items', { ingredient_id: ingredientId, quantity: qty });
-}
-
 /* Returns the saved ingredient row (or null). opts.nested: caller re-opens and
    redraws its own sheet after. opts.name: prefill for a new ingredient. */
 export function openIngredientEditor(ingredient, opts = {}){
@@ -252,8 +252,9 @@ export function openIngredientEditor(ingredient, opts = {}){
       id: ingredient.id, name: ingredient.name, unit: ingredient.unit,
       price: ingredient.price_per_unit, nutrition_id: ingredient.nutrition_id,
       nutrition: ingredient.nutrition ?? null, category: ingredient.category || '',
+      tracking: ingredient.tracking ?? null,
     } : { name: opts.name ?? '', unit: 'whole', price: null, nutrition_id: null,
-          nutrition: null, category: '' };
+          nutrition: null, category: '', tracking: null };
 
     const body = openSheet(ingredient ? 'Edit ingredient' : 'New ingredient', '');
 
@@ -284,6 +285,11 @@ export function openIngredientEditor(ingredient, opts = {}){
         <div class="quickRow" style="margin-bottom:8px;">
           <button class="quickChip" id="igCat">${draft.category ? esc(draft.category) : 'Other — tap to file'}</button>
         </div>
+        <span class="miniLabel">in the pantry</span>
+        <div class="quickRow" style="margin-bottom:8px;">${[['count', 'count it'], ['stock', 'have / low / out']].map(([mode, label]) =>
+          `<button type="button" class="quickChip${trackingOf(draft) === mode ? ' on' : ''}" data-track="${mode}" aria-pressed="${trackingOf(draft) === mode}">${label}${
+            defaultTracking(draft.category) === mode ? ' (default)' : ''}</button>`).join('')}
+        </div>
         <span class="miniLabel">usda nutrition</span>
         <div class="card" style="margin-bottom:8px;">
           <div class="cSub">${draft.nutrition ? esc(draft.nutrition.description ?? 'linked') : 'not linked'}</div>
@@ -308,6 +314,9 @@ export function openIngredientEditor(ingredient, opts = {}){
         if (cat !== null) draft.category = cat;
         draw();
       });
+      body.querySelectorAll('[data-track]').forEach(b => b.addEventListener('click', () => {
+        draft.tracking = b.getAttribute('data-track'); draw();
+      }));
       body.querySelector('#igLink').addEventListener('click', async () => {
         const n = await pickNutrition(draft.unit, draft.name);
         if (n){ draft.nutrition = n; draft.nutrition_id = n.id; }
@@ -327,6 +336,7 @@ export function openIngredientEditor(ingredient, opts = {}){
             ...(draft.id ? { id: draft.id } : {}),
             name: draft.name.trim(), unit: draft.unit, category: draft.category,
             price_per_unit: draft.price, nutrition_id: draft.nutrition_id,
+            ...(draft.tracking !== (ingredient?.tracking ?? null) ? { tracking: draft.tracking } : {}),
           });
           closeSheet();
           resolve(saved ?? null);

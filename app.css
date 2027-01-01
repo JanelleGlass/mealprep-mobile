@@ -346,6 +346,9 @@ button.saveBtn{padding:9px 16px;align-self:flex-end;}
 .taskList .quickRow{margin:8px 0 10px;}
 .rmChip{font-family:'IBM Plex Sans',sans-serif;font-size:10px;background:#fff;border:1px solid var(--rule);border-radius:20px;padding:4px 9px;cursor:pointer;color:var(--ink-soft);}
 .rmChip:active{border-color:var(--iron);color:var(--iron);}
+.planned .cookedRow{margin:8px 0 0;}
+#planDays > .secBody{margin-bottom:14px;}
+.listRow .lvl{margin-left:4px;padding:3px 8px;}
 
 .tabbar{
   position:fixed;left:0;right:0;bottom:0;display:flex;z-index:40;

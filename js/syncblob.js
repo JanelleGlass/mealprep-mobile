@@ -23,9 +23,20 @@ export function createSyncedBlob({ prefKey, localKey, dirtyKey }){
   }
 
   /* push the whole blob up; on failure (offline) mark dirty to retry later */
-  async function push(){
-    try { await setPreference(prefKey, JSON.stringify(data)); setDirty(false); }
-    catch { setDirty(true); }
+  /* one push at a time. Overlapping ones could land out of order, or clear the
+     dirty flag while a newer edit was still on its way — and a ledger that
+     loses an entry writes to the pantry twice. */
+  let pushing = null, again = false;
+  function push(){
+    if (pushing){ again = true; return pushing; }
+    pushing = (async () => {
+      do {
+        again = false;
+        try { await setPreference(prefKey, JSON.stringify(data)); if (!again) setDirty(false); }
+        catch { setDirty(true); again = false; }
+      } while (again);
+    })().finally(() => { pushing = null; });
+    return pushing;
   }
 
   const blob = {

@@ -28,7 +28,8 @@ export function skippedDates(){
 
 export function mealsForDate(key){
   return (cached('meals') || []).filter(m => (m.date || '').slice(0, 10) === key)
-    .sort((a, b) => (a.meal_type ?? 0) - (b.meal_type ?? 0));
+    /* meals sharing a slot stay in the order they were planned */
+    .sort((a, b) => (a.meal_type ?? 0) - (b.meal_type ?? 0) || a.id - b.id);
 }
 
 export function plannedMealHtml(meal, opts = {}){
@@ -47,6 +48,7 @@ export function plannedMealHtml(meal, opts = {}){
     </div>
     <div class="macros">${macroLine(comp)}</div>
     ${comp.uncountedNote ? `<div class="warn">⚠ ${esc(comp.uncountedNote)}</div>` : ''}
+    ${opts.foot ?? ''}
   </div>`;
 }
 
