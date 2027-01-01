@@ -3,7 +3,7 @@
    and shows a weekly overview. What the list contains lives in routineplan.js and is editable;
    what has been ticked off lives here, per date, under 'routines.log'. The
    one-off to-dos are rows in the tasks table, shared with the Tasks tab. */
-import { esc, dateKey, isToday, startOfDay, addDays, recipeById, targets, allFoodEntries, allTasks,
+import { esc, dateKey, isToday, startOfDay, addDays, recipeById, ingredientById, targets, allFoodEntries, allTasks,
          collapsibleSection, openSheet, closeSheet } from './common.js';
 import { S, cached, refresh, queueTask, queueTaskPatch, queueFoodEntry, deleteLogEntry } from '../store.js';
 import { taskKey, findTask, toggleTask, dueLabel, openTaskSheet } from './tasks.js';
@@ -11,9 +11,13 @@ import { nextTaskDay } from '../taskdates.js';
 import { itemsFor, itemTicked, toggleItem, itemDetail, spotRating, rateSpot, RATING_LEGEND } from '../practice.js';
 import { createSyncedBlob } from '../syncblob.js';
 import { confirmDialog } from './pickers.js';
-import { addToPantry } from './pantry.js';
+import { drainPantry, pantrySync } from './pantryledger.js';
+import { openPlanWeek } from './plan.js';
+import { shopText, pantryNote } from './shoplist.js';
+import { trackingOf } from '../shopping.js';
 import { skippedDates, entriesForDate } from './log.js';
-import { entriesFor, removeRecipe, shoppingFor, owedFor, markApplied, prunePlan,
+import { SLOTS, entriesFor, removeRecipe, shoppingFor, prunePlan, weekKeyOf, weekIsPlanned,
+         weekShoppingFor, markApplied, cookKey, cooked, markRecipeCooked,
          planReconcile, planChangedRemotely, planPush, planIsDirty } from './cookplan.js';
 import { HABIT_RULE, WEEK_ORDER, DAY_ABBR, allRoutines, routineById, routinesForDow,
          stepsForDow, addRoutine, updateRoutine, setRoutineHabit, deleteRoutine, addStep, updateStep,
@@ -40,7 +44,7 @@ const ROW_TABLES = ['tasks', 'practice_items', 'practice_item_ticks', 'practice_
 
 /* on tab open: send anything pending, pull the latest, then re-render */
 async function syncOpen(){
-  shopMsg = null;
+  pantrySync.msg = '';
   const tasksPull = Promise.all(ROW_TABLES.map(t => refresh(t).catch(() => {})));   // offline, or no table yet
   try {
     if (routinesLog.isDirty()) await routinesLog.push();
@@ -234,10 +238,17 @@ function sectionsFor(date){
 
     secs.push({ key: r.id, routine: r, title: r.title, note: r.note, hue: r.hue,
       tips: r.tips?.length ? r.tips : null, groups: [{ tasks }],
-      foot: r.slot ? removeChips(dk, r.slot) : '' });
+      foot: r.slot ? cookedChips(dk, r.slot) + removeChips(dk, r.slot) : '' });
   }
 
-  const shopping = shoppingFor(dk);
+  const shopping = shoppingFor(dk, shopTicked(dk));
+  const ws = weekKeyOf(dk);
+  if (weekIsPlanned(ws) && Object.keys(SLOTS).some(s => entriesFor(dk, s).length)){
+    const open = weekShoppingFor(ws).filter(x => !x.got && !x.covered && !x.optional).length;
+    secs.push({ key: 'shopping', title: 'Shopping', note: 'with the week’s list', groups: [{ tasks: [] }],
+      foot: `<div class="quickRow"><button type="button" class="quickChip" data-goweek="${ws}">${
+        open ? `${open} still to buy` : 'nothing left to buy'} · open the week list in Plan</button></div>` });
+  }
   if (shopping.length){
     const covered = shopping.filter(x => x.covered).length;
     secs.push({
@@ -248,15 +259,9 @@ function sectionsFor(date){
       countInProgress: false,          // a 25-item grocery run shouldn't read "3 / 41 done"
       groups: [{ tasks: shopping.map(x => {
         const id = `sh:${x.ingredient_id}`;
-        const got = isChecked(dk, id);
-        return { id, t: `${x.name} — ${x.need} ${x.unit}`,
-          /* once it's in the cart, pantry commentary is just noise */
-          d: got ? undefined
-             : x.covered ? `✓ pantry has ${x.have} ${x.unit}`
-             : x.have > 0 ? `pantry has ${x.have} of ${x.need} ${x.unit}` : undefined,
-          flag: (!got && x.covered) ? 'haveIt' : '' };
+        return { id, ...shopText(x) };
       }) }],
-      foot: shopMsg ? `<div class="cSub" style="color:var(--iron);">${esc(shopMsg)}</div>` : '',
+      foot: pantryNote(),
     });
   }
   return secs;
@@ -272,6 +277,19 @@ function recipeRows(dk, slot){
     return { id: `rc:${slot}:${r.id}`, child: true, t: r.name,
       d: `${m === 1 ? '1 batch' : m + ' batches'} · ${Math.round((r.servings || 1) * m)} servings` };
   }).filter(Boolean);
+}
+
+/* marking a recipe cooked takes its ingredients out of the pantry, so it's its
+   own button rather than a side effect of ticking the row */
+function cookedChips(dk, slot){
+  const chips = entriesFor(dk, slot).map(e => {
+    const r = recipeById(+e.r);
+    if (!r) return '';
+    const key = cookKey(slot, r.id), on = cooked(dk, key);
+    return `<button type="button" class="quickChip${on ? ' on' : ''}" data-cooked="${key}" aria-pressed="${on}">${
+      on ? `✓ cooked ${esc(r.name)} · undo` : `mark cooked: ${esc(r.name)}`}</button>`;
+  }).join('');
+  return chips ? `<div class="quickRow">${chips}</div>${shoppingFor(dk, shopTicked(dk)).length ? '' : pantryNote()}` : '';
 }
 
 /* a ✕ can't live inside a taskRow (it's already a <button>), so removal lives
@@ -363,7 +381,6 @@ function clearSecOpen(dk, key){
 /* ---------- view ---------- */
 /* histBack: how many days before today the habit tracker's window ends */
 const view = { date: startOfDay(new Date()), tipsOpen: false, editing: false, histBack: 0 };
-let shopMsg = null;                    // inline note under the shopping list
 export function routinesFocusToday(){ view.date = startOfDay(new Date()); syncOpen(); }
 
 /* "logs 138 cal" under a step that logs food, so it's clear what ticking does */
@@ -581,29 +598,9 @@ function stepSheet(routineId, step){
   draw();
 }
 
-/* push everything checked-but-not-yet-applied into the pantry. Delta-based
-   against the 'applied' ledger, so re-checking an item adds nothing and an
-   offline run simply catches up later. */
-async function drainOwed(dk){
-  const owed = owedFor(dk, ing => isChecked(dk, `sh:${ing}`));
-  if (!owed.length) return;
-  let wrote = false;
-  for (const o of owed){
-    try {
-      await addToPantry(o.ingredient_id, o.delta);
-      markApplied(dk, o.ingredient_id, o.need);
-      wrote = true;
-      shopMsg = null;
-    } catch {
-      shopMsg = 'offline — pantry updates will apply when you reconnect';
-      break;
-    }
-  }
-  if (!wrote && !shopMsg) return;
-  const y = window.scrollY;            // addToPantry re-renders through S.onChange
-  renderRoutines();
-  window.scrollTo(0, y);
-}
+/* settle this day's ticked shopping, and anything else owed, with the pantry */
+const shopTicked = dk => ing => isChecked(dk, `sh:${ing}`);
+const drainOwed = dk => drainPantry(dk, shopTicked(dk));
 
 /* One letter per column, sharing the habit rows' grid so it lines up with the
    cells below without knowing their width. */
@@ -984,7 +981,12 @@ export function renderRoutines(){
     window.scrollTo(0, y);
     logStepFood(dk, id, !wasChecked);
     /* just added to the cart → put it in the pantry (unchecking never removes) */
-    if (id.startsWith('sh:') && !wasChecked) drainOwed(dk);
+    if (id.startsWith('sh:')){
+      const ing = +id.slice(3);
+      if (!wasChecked) drainOwed(dk);
+      /* restocking is a state, not an amount: ticking it again may set it again */
+      else if (trackingOf(ingredientById(ing) || {}) === 'stock') markApplied(dk, ing, 0);
+    }
   }));
   /* to-dos write to the tasks table through the outbox, which repaints via
      S.onChange — so these just keep the scroll where it was */
@@ -1015,6 +1017,16 @@ export function renderRoutines(){
     const y = window.scrollY;
     for (const t of unfinished) queueTaskPatch(t, { due: moveTo });
     window.scrollTo(0, y);
+  });
+  root.querySelectorAll('[data-cooked]').forEach(b => b.addEventListener('click', () => {
+    const y = window.scrollY, key = b.getAttribute('data-cooked');
+    markRecipeCooked(dk, key, !cooked(dk, key));
+    renderRoutines();
+    window.scrollTo(0, y);
+    drainOwed(dk);
+  }));
+  root.querySelector('[data-goweek]')?.addEventListener('click', e => {
+    openPlanWeek(startOfDay(new Date(e.currentTarget.getAttribute('data-goweek') + 'T00:00:00')));
   });
   root.querySelectorAll('[data-rmrec]').forEach(b => b.addEventListener('click', async () => {
     const [slot, rid] = b.getAttribute('data-rmrec').split(':');

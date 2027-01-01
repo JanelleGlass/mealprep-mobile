@@ -9,7 +9,8 @@ export const startOfDay = d => { const x = new Date(d); x.setHours(0, 0, 0, 0); 
    23 or 25 hours long, and adding milliseconds lands on the wrong date */
 export const addDays = (d, n) => { const x = new Date(d); x.setDate(x.getDate() + n); return x; };
 export const startOfWeek = d => { const x = startOfDay(d); x.setDate(x.getDate() - x.getDay()); return x; };
-export const MEAL_TYPES = ['breakfast', 'lunch', 'dinner'];
+/* meals.meal_type indexes this, so only ever add to the end */
+export const MEAL_TYPES = ['breakfast', 'lunch', 'dinner', 'snack'];
 export const COOKING_UNITS = ['tsp','tbsp','fl oz','cup','pt','qt','gal','ml','L','oz','lb','g','kg','pinch','dash','clove','slice','piece','whole','can','bunch','sprig','head','stalk','to taste'];
 /* Pantry sections, in display order. Items with an unknown/empty category render under 'Other'. */
 export const PANTRY_CATEGORIES = ['Fridge','Freezer','Produce','Dry Goods','Canned Goods','Baking','Spices & Seasonings','Sauces & Oils','Drinks','Other'];

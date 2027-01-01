@@ -5,19 +5,24 @@
 
      { "2026-08-07": { cook:    [{ r: 12, m: 2 }],     // recipe id, batches
                        prep:    [],
-                       applied: { "5": 3 } } }         // ingredient id -> qty
-                                                       // already added to pantry
+                       applied: { "5": 3 },            // ingredient id -> total
+                                                       // settled with the pantry
+                       cooked:  { "cook:12": … },      // see shopping.js
+                       week:    { got, applied } } }   // Sundays: the week list
 
-   'applied' is a ledger, not a cache. It is what makes checking a shopping item
-   idempotent (uncheck/re-check adds nothing the second time), offline-tolerant
-   (the debt survives until you reconnect) and safe across devices.
+   'applied' and 'cooked' are ledgers, not caches. They are what makes ticking a
+   shopping item or marking a recipe cooked idempotent (doing it again changes
+   nothing), and offline-tolerant (the debt survives until you reconnect —
+   pantryledger.js settles it).
 
    Quantities need no unit conversion: recipe_ingredients.quantity and
    pantry_items.quantity are both expressed in ingredients.unit — the same
    contract buildRecipeCalc relies on. Don't "fix" this by converting. */
 import { cached } from '../store.js';
 import { createSyncedBlob } from '../syncblob.js';
-import { dateKey, startOfDay, ingredientById, recipeById } from './common.js';
+import { dateKey, startOfDay, startOfWeek, ingredientById, recipeById } from './common.js';
+import { shoppingItems, cookUnits, mealUnit, weekUnits, weekDays, cookedOn, setCooked, isCooked,
+         cookDebts, settleDebt, recordTook, dropIfEmpty } from '../shopping.js';
 
 const plan = createSyncedBlob({
   prefKey: 'CookPlan', localKey: 'cookplan.data', dirtyKey: 'cookplan.dirty',
@@ -73,7 +78,7 @@ export function removeRecipe(dk, slot, recipeId){
   const day = plan.get()[dk];
   if (!day || !Array.isArray(day[slot])) return;
   day[slot] = day[slot].filter(x => +x.r !== recipeId);
-  if (!day.cook?.length && !day.prep?.length && !Object.keys(day.applied || {}).length) delete plan.get()[dk];
+  dropIfEmpty(plan.get(), dk);
   plan.save();
 }
 
@@ -88,50 +93,98 @@ export function prunePlan(days = 60){
   if (changed) plan.save();
 }
 
-/* ---------- shopping ---------- */
-/* The one place quantities are computed, so what's displayed and what's written
-   to the pantry can never disagree. */
-export function shoppingFor(dk){
-  const day = plan.get()[dk];
-  if (!day) return [];
+/* ---------- shopping ----------
+   Every quantity comes from shoppingItems() in shopping.js; these only choose
+   which recipes and meals go in and which ledger the result settles against.
 
-  const need = new Map();
-  for (const slot of Object.keys(SLOTS)){
-    for (const e of (day[slot] || [])){
-      const r = recipeById(+e.r);
-      if (!r) continue;                          // deleted (or not yet synced) recipe
-      const m = Number(e.m) || 1;
-      for (const ri of (r.ingredients || []))
-        need.set(ri.ingredient_id, (need.get(ri.ingredient_id) || 0) + Number(ri.quantity) * m);
-    }
-  }
-
-  const pantry = cached('pantry_items') || [];
-  return [...need].map(([ingredient_id, qty]) => {
-    const ing = ingredientById(ingredient_id);
-    if (!ing) return null;                       // deleted ingredient
-    const have = Number(pantry.find(p => p.ingredient_id === ingredient_id)?.quantity) || 0;
-    const rounded = Math.round(qty * 100) / 100;
-    return { ingredient_id, name: ing.name, unit: ing.unit, need: rounded, have, covered: have >= rounded };
-  }).filter(Boolean).sort((a, b) => a.name.localeCompare(b.name));
+   A week with planned meals has one list, on the Plan tab, covering its cook
+   days too; the cook days' own lists then stand down. */
+const mealRows = () => cached('meals') || [];
+const pantryRows = () => cached('pantry_items') || [];
+export const weekKeyOf = dk => dateKey(startOfWeek(new Date(dk + 'T00:00:00')));
+export function weekIsPlanned(ws){
+  const days = new Set(weekDays(ws));
+  return mealRows().some(m => days.has((m.date || '').slice(0, 10)));
 }
 
-/* ---------- pantry ledger ----------
-   isShopChecked(ingredientId) -> bool, supplied by the routines log. */
-export function owedFor(dk, isShopChecked){
-  const day = plan.get()[dk];
-  if (!day) return [];
-  const applied = day.applied || {};
-  return shoppingFor(dk)
-    .filter(x => isShopChecked(x.ingredient_id))
-    .map(x => ({ ingredient_id: x.ingredient_id, need: x.need, delta: x.need - (Number(applied[x.ingredient_id]) || 0) }))
-    .filter(x => x.delta > 0);
+/* isShopChecked(ingredientId) -> bool, supplied by the routines log */
+export function shoppingFor(dk, isShopChecked = () => false){
+  const data = plan.get();
+  if (!data[dk] || weekIsPlanned(weekKeyOf(dk))) return [];
+  return shoppingItems({ units: cookUnits(data, dk, recipeById), plan: data, ingredientById,
+    pantry: pantryRows(), tick: isShopChecked, credit: id => data[dk].applied?.[id] });
 }
 
-export function markApplied(dk, ingredientId, need){
+/* week ticks live in the plan blob, under the week's Sunday:
+     week: { got: { id: total when ticked | false }, applied: { id: total } }
+   A tick holds for the total it was made against, so planning another meal
+   that needs more brings the item back unticked. */
+export function weekShoppingFor(ws){
+  const data = plan.get(), week = data[ws]?.week || {};
+  /* ticked on a cook day's list before this week had planned meals */
+  const carried = id => {
+    const xs = weekDays(ws).map(dk => data[dk]?.applied?.[id]).filter(v => v !== undefined);
+    return xs.length ? xs.reduce((a, b) => a + Number(b), 0) : undefined;
+  };
+  const credit = id => week.applied?.[id] ?? carried(id);
+  return shoppingItems({ units: weekUnits(data, ws, mealRows(), recipeById), plan: data, ingredientById,
+    pantry: pantryRows(), credit,
+    tick: (id, total) => Number(week.got?.[id] ?? credit(id) ?? 0) >= total - 1e-6 && week.got?.[id] !== false });
+}
+
+function weekOf(ws){
+  const data = plan.get();
+  const day = data[ws] || (data[ws] = {});
+  const week = day.week || (day.week = {});
+  week.got ??= {};
+  week.applied ??= {};
+  return week;
+}
+
+export function tickWeekItem(ws, item){
+  const week = weekOf(ws);
+  week.got[item.ingredient_id] = item.got ? false : item.total;
+  /* restocking is a state, not an amount: ticking it again may set it again */
+  if (item.got && item.stock) week.applied[item.ingredient_id] = 0;
+  plan.save();
+}
+
+/* weeks on the plan that hold any ticks */
+export const weeksWithTicks = () => Object.keys(plan.get()).filter(k => plan.get()[k].week);
+
+/* ---------- pantry ledger ---------- */
+export function markApplied(dk, ingredientId, total){
   const day = plan.get()[dk] || (plan.get()[dk] = {});
   const applied = day.applied || (day.applied = {});
-  applied[ingredientId] = need;
+  applied[ingredientId] = total;
+  plan.save();
+}
+export function markWeekApplied(ws, ingredientId, total){
+  weekOf(ws).applied[ingredientId] = total;
+  plan.save();
+}
+
+/* ---------- mark cooked ---------- */
+export const cookKey = (slot, recipeId) => `${slot}:${recipeId}`;
+export const cooked = (dk, key) => isCooked(plan.get(), dk, key);
+/* the cook day a planned meal is eaten from, or null */
+export const mealCookDay = meal => cookedOn(meal, plan.get());
+
+export function markRecipeCooked(dk, key, on){
+  const unit = cookUnits(plan.get(), dk, recipeById).find(u => u.key === key)
+    || { dk, key, scale: 0, lines: [] };   // undo still works once the recipe is gone
+  setCooked(plan.get(), unit, on);
+  plan.save();
+}
+export function markMealCooked(meal, on){
+  setCooked(plan.get(), mealUnit(meal, recipeById), on);
+  plan.save();
+}
+
+export const planCookDebts = () => cookDebts(plan.get());
+export const previewDebt = settleDebt;
+export function planSettleDebt(debt, took){
+  recordTook(plan.get(), debt, took);
   plan.save();
 }
 
