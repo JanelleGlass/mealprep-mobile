@@ -64,6 +64,8 @@ after the numbered files above. They are safe to re-run.
 - `016_stock_tracking.sql` — adds `ingredients.tracking` and
   `pantry_items.stock_level`, needed before a staple can be marked have / low /
   out, or switched between that and a count.
+- `017_recipe_steps.sql` — adds `recipes.steps`, needed before a recipe can be
+  imported or saved with timed steps.
 
 A script that inserts rows with explicit ids has to reset that table's identity
 counter afterwards, the way `005_finish.sql` does, or the app's next insert

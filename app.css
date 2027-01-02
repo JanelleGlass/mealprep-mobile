@@ -371,6 +371,16 @@ button.saveBtn{padding:9px 16px;align-self:flex-end;}
 .sheetBody input[type=text],.sheetBody input[type=number],.sheetBody select{margin-bottom:8px;}
 .sheetBody textarea{font-family:'IBM Plex Mono',monospace;font-size:12px;background:#fff;border:1px solid var(--rule);border-radius:8px;padding:8px 9px;color:var(--ink);width:100%;resize:vertical;min-height:170px;margin-bottom:8px;}
 .sheetBody textarea.rcDescIn{font-family:'IBM Plex Sans',sans-serif;font-size:16px;line-height:1.5;min-height:50vh;}
+.sheetBody textarea.rcDescIn.short{min-height:28vh;}
+/* a stored step in the recipe editor */
+.stepRow{border-top:1px solid var(--rule);padding:8px 0 4px;}
+.stepHead{display:flex;align-items:center;gap:4px;margin-bottom:4px;}
+.stepHead b{flex:1;font-family:'Fraunces',serif;font-size:16px;}
+.stepHead button{background:none;border:none;font-size:16px;line-height:1;padding:8px 12px;cursor:pointer;color:var(--ink-soft);}
+.stepHead .del{color:var(--iron);}
+.stepHead button:disabled{opacity:0.25;cursor:default;}
+.sheetBody textarea.stepText{font-family:'IBM Plex Sans',sans-serif;font-size:16px;line-height:1.45;min-height:110px;}
+.stepMins{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;}
 .sheetBody button[disabled]{opacity:0.45;cursor:default;}
 .sheetBody select{font-family:'IBM Plex Sans',sans-serif;background:#fff;border:1px solid var(--rule);border-radius:8px;padding:8px 9px;font-size:16px;color:var(--ink);width:100%;}
 .sheetBody .btnRow{display:flex;gap:8px;margin-top:14px;}
@@ -412,3 +422,4 @@ button.saveBtn{padding:9px 16px;align-self:flex-end;}
 .wr > :first-child{margin-top:0;}
 .wr > :last-child,.wr ol li:last-child{margin-bottom:0;}
 #recipesRoot .secHead.closed + .secBody + .card{margin-top:12px;}
+.wrTimes{display:block;font-size:14px;color:var(--ink-soft);margin-top:2px;}

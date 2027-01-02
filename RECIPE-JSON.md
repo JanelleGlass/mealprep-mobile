@@ -76,8 +76,12 @@ ingredient that already exists — is a warning the user can read and accept.
     "4 oz cream cheese, at room temperature"
   ],
   "steps": [
-    "Cook the blueberry layer until thick and glossy, then cool it completely.",
-    "Beat the cream cheese smooth before folding anything into it."
+    { "id": "berries", "text": "Cook 2 cups blueberries with 1/2 cup sugar until thick and glossy.",
+      "active": 10, "wait": 30, "waitMax": 45, "waitLabel": "blueberry layer cools", "after": [] },
+    { "id": "cream", "text": "Beat 4 oz cream cheese with 1/4 cup sugar until smooth.",
+      "active": 5, "after": [] },
+    { "id": "fill", "text": "Spread the blueberry layer in the crust, then the cream cheese over it.",
+      "active": 5, "after": ["berries", "cream"] }
   ],
   "notes": [
     "Use a deep-dish plate — a standard 9-inch will overflow."
@@ -100,9 +104,9 @@ intended shape.
 | `variationOf` | no | Exact name of an existing recipe to file this under as a variation. Only set it if the recipe really is one. **Blocks the import** if the name doesn't resolve; naming a variation files under its base, since the tree is one level deep. |
 | `summary` | no | One-paragraph intro; becomes the first line of the description. |
 | `ingredientLines` | no | The human-written ingredient list (per-component amounts, "divided", etc.). **It replaces the generated list verbatim, so it must account for every ingredient** — anything you leave out is missing from the written recipe. If omitted, a list is generated from `ingredients` whenever `steps` are present (with neither, the description carries no INGREDIENTS block — the app already lists the rows). |
-| `steps` | no | Numbered automatically — don't include "1." prefixes (they're stripped if you do). |
+| `steps` | no | Step objects with times (see below), or plain strings when the times can't be judged. Numbered automatically — don't include "1." prefixes (they're stripped if you do). |
 | `notes` | no | Free-form paragraphs appended after the steps. |
-| `description` | no | Escape hatch: use this text verbatim instead of assembling summary/INGREDIENTS/STEPS/NOTES. |
+| `description` | no | Escape hatch: use this text verbatim instead of assembling summary/INGREDIENTS/STEPS/NOTES. If `steps` has step objects, its STEPS part is still written from them. |
 
 ### Ingredient entries
 
@@ -113,6 +117,26 @@ intended shape.
 | `unit` | for new ingredients | One of: tsp, tbsp, fl oz, cup, pt, qt, gal, ml, L, oz, lb, g, kg, pinch, dash, clove, slice, piece, whole, can, bunch, sprig, head, stalk, to taste. Long forms ("tablespoons", "ounces") are understood, but anything outside this list blocks the import for a new ingredient. `pinch`, `dash` and `to taste` count as zero nutrition — and like every unit, they only apply to an ingredient being created; an existing one keeps its stored unit. |
 | `nutrition` | for new ingredients, when you are confident | Exact USDA description to link — see below. |
 | `section` | no | Pantry section for a new ingredient: Fridge, Freezer, Produce, Dry Goods, Canned Goods, Baking, Spices & Seasonings, Sauces & Oils, Drinks, Other. |
+
+### Steps
+
+| field | required | meaning |
+|---|---|---|
+| `text` | yes | What to do, **with its amounts written in** ("whisk 567 g vital wheat gluten, 1/4 cup nutritional yeast…"), so the cook never scrolls back to the ingredient list. |
+| `id` | when another step names it | A short name, unique in the recipe. Made up for you if missing. |
+| `active` | yes, in practice | Hands-on minutes, realistic and rounded up. Missing is only a warning. |
+| `wait` | no | Hands-off minutes that follow (resting, simmering, baking, the rice cooker). Leave out if there are none. |
+| `waitMax` | no | The upper end of the wait, for "45 to 60 minutes". Needs a `wait`, and can't be less than it. |
+| `waitLabel` | no | What is happening in the wait: "seitan simmers". |
+| `after` | no | Ids of the steps that must be finished, **waits included**, before this one can start. **Leave it out for "after the previous step".** `[]` means "any time". |
+
+- One action per step. Split a step that is hands-on, then a wait, then hands-on.
+- Count a `wait` only when the cook can walk away. Stirring is `active`.
+- Use `[]` only for a step that really can start any time: chopping, putting
+  water on, starting the rice cooker.
+- An id in `after` that no step has, a repeated id, a step that waits for
+  itself, and steps that wait for each other in a loop are all errors that
+  reject the document.
 
 ### USDA nutrition descriptions
 

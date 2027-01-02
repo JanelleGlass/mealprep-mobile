@@ -3,6 +3,7 @@
    test them without the Supabase CDN import chain behind ui/common.js. The
    unit/category lists are passed in by the caller for the same reason; the
    test file carries its own copies. */
+import { checkSteps, stripNumber } from './recipesteps.js';
 
 /* Common ways a human (or a chat model) writes a unit, mapped onto the app's
    canonical short forms. Plurals are handled generically below. */
@@ -51,7 +52,7 @@ export function parseRecipeJson(text, { units, categories, pantryCategories }){
   const errors = [], warnings = [];
   const draft = { name: '', servings: 0, category: null, variationOf: null,
                   summary: null, description: null, ingredients: [],
-                  ingredientLines: [], steps: [], notes: [] };
+                  ingredientLines: [], steps: [], timedSteps: null, notes: [] };
   let raw;
   try { raw = JSON.parse(text); }
   catch (e){ return { draft, errors: ['not valid JSON — ' + e.message], warnings }; }
@@ -92,7 +93,18 @@ export function parseRecipeJson(text, { units, categories, pantryCategories }){
   }
 
   draft.ingredientLines = stringArray(raw.ingredientLines, 'ingredientLines', errors);
-  draft.steps = stringArray(raw.steps, 'steps', errors);
+  /* plain strings stay a written list; any object makes them timed steps, and
+     draft.steps is then just their text */
+  if (Array.isArray(raw.steps) && raw.steps.some(s => typeof s === 'object' && s !== null)){
+    const checked = checkSteps(raw.steps);
+    errors.push(...checked.errors);
+    warnings.push(...checked.warnings);
+    checked.steps.forEach((s, i) => {
+      if (s.active == null) warnings.push(`step ${i + 1} has no "active" minutes`);
+    });
+    draft.timedSteps = checked.steps;
+    draft.steps = checked.steps.map(s => s.text);
+  } else draft.steps = stringArray(raw.steps, 'steps', errors);
   draft.notes = stringArray(raw.notes, 'notes', errors);
 
   if (!Array.isArray(raw.ingredients) || !raw.ingredients.length){
@@ -171,9 +183,13 @@ export function resolveIngredients(rows, existing){
 }
 
 /* Assemble the written-recipe description in the INGREDIENTS/STEPS/NOTES shape
-   the bulk-add SQL files established. An explicit "description" wins verbatim. */
+   the bulk-add SQL files established. An explicit "description" wins verbatim,
+   except that timed steps always write its STEPS block. */
+const stepsBlock = steps => 'STEPS\n' + steps.map((s, i) => `${i + 1}. ${stripNumber(s)}`).join('\n');
+
 export function buildDescription(draft){
-  if (draft.description) return draft.description;
+  if (draft.description)
+    return draft.timedSteps ? withStepsBlock(draft.description, draft.steps) : draft.description;
   const parts = [];
   if (draft.summary) parts.push(draft.summary);
   if (draft.ingredientLines.length || draft.steps.length){
@@ -182,14 +198,31 @@ export function buildDescription(draft){
       : draft.ingredients.map(r => `${r.quantity}${r.unit ? ' ' + r.unit : ''} ${r.name}`);
     parts.push('INGREDIENTS\n' + lines.join('\n'));
   }
-  if (draft.steps.length)
-    parts.push('STEPS\n' + draft.steps
-      /* tolerate pre-numbered steps; the \s+ keeps a leading decimal quantity
-         ("1.5 cups go in last") from losing its integer part */
-      .map((s, i) => `${i + 1}. ${s.replace(/^\d+[.)]\s+/, '')}`)
-      .join('\n'));
+  if (draft.steps.length) parts.push(stepsBlock(draft.steps));
   if (draft.notes.length) parts.push('NOTES\n' + draft.notes.join('\n\n'));
   return parts.join('\n\n') || null;
+}
+
+/* a line that is nothing but a block's heading */
+const headingOf = line => /^\s*(ingredients|steps|notes)\s*:?\s*$/i.exec(line)?.[1].toLowerCase() ?? null;
+
+/* `text` with its STEPS block rewritten from `steps` (their texts), and nothing
+   else touched. Without a STEPS block one goes in above NOTES, or at the end;
+   an empty list takes the block out. */
+export function withStepsBlock(text, steps){
+  const lines = String(text ?? '').replace(/\r\n?/g, '\n').split('\n');
+  const rest = [];
+  let at = -1, skipping = false;
+  for (const line of lines){
+    const h = headingOf(line);
+    if (h) skipping = h === 'steps';
+    if (skipping){ if (at < 0) at = rest.length; }
+    else rest.push(line);
+  }
+  if (at < 0) at = rest.findIndex(l => headingOf(l) === 'notes');
+  if (at < 0) at = rest.length;
+  return [rest.slice(0, at).join('\n').trimEnd(), steps.length ? stepsBlock(steps) : '',
+          rest.slice(at).join('\n').trim()].filter(Boolean).join('\n\n');
 }
 
 /* The inverse of buildDescription: split a stored description back into
@@ -201,9 +234,9 @@ export function parseDescription(text){
   const blocks = { summary: [], ingredients: [], steps: [], notes: [] };
   let cur = blocks.summary;
   for (const line of String(text ?? '').replace(/\r\n?/g, '\n').split('\n')){
-    const h = /^\s*(ingredients|steps|notes)\s*:?\s*$/i.exec(line);
+    const h = headingOf(line);
     if (h){
-      cur = blocks[h[1].toLowerCase()];
+      cur = blocks[h];
       if (cur.length) cur.push('');   // a repeated heading adds to its block
     } else cur.push(line.trimEnd());
   }
