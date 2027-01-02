@@ -10,6 +10,7 @@ import { esc, ingredientById, buildRecipeCalc, openSheet, closeSheet, macroLine,
 import { pickIngredient, pickCategory, confirmDialog } from './pickers.js';
 import { openIngredientEditor } from './pantry.js';
 import { logState } from './log.js';
+import { openCook } from './cook.js';
 import { assignRecipe, assignedSummary, nextCookDate, nextPrepDate, SLOTS } from './cookplan.js';
 
 const view = { mode: 'list', recipeId: null, logFlash: null, planFlash: null, catOpen: {},
@@ -117,6 +118,7 @@ export function renderRecipes(){
         <div class="cSub" style="margin-top:6px;">per serving: ${macroLine(per)}</div>
         ${per.uncountedNote ? `<div class="cSub" style="color:#7A4A26;">⚠ ${esc(per.uncountedNote)}</div>` : ''}
       </div>
+      <button class="addBtn" id="rCook" style="margin-bottom:8px;">🍳 cook</button>
       ${writtenRecipe(written, readSteps(r.steps))}
       ${/* the totals behind nutrition and shopping: folded away when there's a
            written list, so they don't read as the list to cook from */
@@ -162,6 +164,7 @@ export function renderRecipes(){
       view.catOpen[categoryOf(kin.base || r)] = true;
       view.logFlash = view.planFlash = null; view.mode = 'list'; renderRecipes();
     });
+    root.querySelector('#rCook').addEventListener('click', () => openCook([{ r: r.id }]));
     root.querySelector('#rEdit').addEventListener('click', () => openRecipeSheet(r));
     /* toggled in place: a full redraw would reset the servings and batches inputs */
     root.querySelector('[data-sec="amounts"]')?.addEventListener('click', e => {

@@ -6,13 +6,14 @@ import { computeForMeal } from '../nutrition.js';
 import { esc, dateKey, isToday, addDays, startOfWeek, MEAL_TYPES, ingredientById,
          recipeById, openSheet, closeSheet, macroLine, collapsibleSection } from './common.js';
 import { plannedMealHtml, bindPlannedButtons, mealsForDate } from './log.js';
-import { pickIngredient, confirmDialog, askPutBack, askBatch, askUndoBatch } from './pickers.js';
+import { pickIngredient, confirmDialog, askPutBack } from './pickers.js';
+import { mealKey, toggleMealCooked } from './markcooked.js';
+import { openCook } from './cook.js';
 import { shopText, pantryNote } from './shoplist.js';
 import { splitShopping } from '../shopping.js';
 import { drainPantry } from './pantryledger.js';
 import { weekIsPlanned, weekShoppingFor, tickWeekItem, mealCookDay, cooked, markMealCooked, recookMeal,
-         batchOffer, markBatchCooked, cookedTogether, undoWholeBatch,
-         planReconcile, planIsDirty, planPush } from './cookplan.js';
+         cookedTogether, planReconcile, planIsDirty, planPush } from './cookplan.js';
 
 export const planState = { weekStart: startOfWeek(new Date()), shopOpen: false, haveOpen: false };
 
@@ -51,16 +52,7 @@ export function openPlanWeek(weekStart){
   window.scrollTo(0, 0);
 }
 
-const mealKey = m => `meal:${m.id}`;
 const shortDay = dk => new Date(dk + 'T00:00:00').toLocaleDateString(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
-
-/* a batch reaches less than a week, so a weekday is enough */
-const weekday = dk => new Date(dk + 'T00:00:00').toLocaleDateString(undefined, { weekday: 'short' });
-const eats = m => Number(m.servings) > 0 ? Number(m.servings) : 1;
-const batchLabels = meals => meals.map(m => {
-  const dk = m.date.slice(0, 10), twice = meals.filter(x => x.date.slice(0, 10) === dk).length > 1;
-  return { label: weekday(dk) + (twice ? ' ' + MEAL_TYPES[m.meal_type] : ''), servings: eats(m) };
-});
 
 /* under a recipe-backed meal: its "mark cooked", or the cook day it's eaten
    from — that day's batches already carry these ingredients */
@@ -102,7 +94,7 @@ export function renderPlan(){
     start.toLocaleDateString(undefined, { month: 'short', day: 'numeric' }) + ' – ' +
     end.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
   const root = document.getElementById('planDays');
-  let html = weekShopHtml(ws);
+  let html = '<div class="quickRow"><button type="button" class="quickChip" id="planCook">🍳 cook session</button></div>' + weekShopHtml(ws);
   for (let i = 0; i < 7; i++){
     const d = addDays(start, i);
     const key = dateKey(d);
@@ -136,22 +128,11 @@ export function renderPlan(){
     drainPantry();
   }));
   root.querySelectorAll('[data-mealcooked]').forEach(b => b.addEventListener('click', async () => {
-    const find = () => (cached('meals') || []).find(m => m.id === +b.getAttribute('data-mealcooked'));
-    const asked = find();
-    if (!asked) return;
-    const dk = (asked.date || '').slice(0, 10), key = mealKey(asked), on = !cooked(dk, key);
-    const offer = on ? batchOffer(asked) : null, mates = on ? [] : cookedTogether(dk, key);
-    const say = offer ? await askBatch(asked.title, batchLabels(offer), Number(recipeById(asked.recipe_id)?.servings) || 1)
-      : mates.length ? await askUndoBatch(asked.title, [...new Set(mates)].map(d => { const n = mates.filter(x => x === d).length; return weekday(d) + (n > 1 ? ` ×${n}` : ''); }).join(', ')) : 'one';
-    /* another device may have got here while the question was open */
-    const meal = find(), same = xs => JSON.stringify((xs || []).map(m => [m.id, eats(m)]));
-    if (say === null || !meal || cooked(dk, key) === on || (offer && say !== 'one' && same(batchOffer(meal)) !== same(offer))){ redraw(); return; }
-    if (say === 'one') markMealCooked(meal, on);
-    else if (on) markBatchCooked(offer, say);
-    else undoWholeBatch(dk, key);
+    const changed = await toggleMealCooked(+b.getAttribute('data-mealcooked'));
     redraw();
-    drainPantry();
+    if (changed) drainPantry();
   }));
+  root.querySelector('#planCook').addEventListener('click', () => openCook());
   root.querySelectorAll('[data-add]').forEach(b => b.addEventListener('click', () => {
     const [date, type] = b.getAttribute('data-add').split('|');
     openMealSheet(null, date, +type);
