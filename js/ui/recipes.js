@@ -1,7 +1,8 @@
 /* Recipes tab: flat list, detail, editor sheet. */
 import { cached, upsertRow, deleteRow, replaceChildren, refresh, S, queueFoodEntry, searchNutrition } from '../store.js';
 import { computeForRecipe } from '../nutrition.js';
-import { parseRecipeJson, resolveIngredients, buildDescription } from '../recipeimport.js';
+import { parseRecipeJson, resolveIngredients, buildDescription,
+         parseDescription, groupIngredientLines } from '../recipeimport.js';
 import { esc, ingredientById, buildRecipeCalc, openSheet, closeSheet, macroLine,
          dateKey, isToday, entryNameWithNote, collapsibleSection, RECIPE_CATEGORIES,
          PANTRY_CATEGORIES, COOKING_UNITS } from './common.js';
@@ -10,7 +11,8 @@ import { openIngredientEditor } from './pantry.js';
 import { logState } from './log.js';
 import { assignRecipe, assignedSummary, nextCookDate, nextPrepDate, SLOTS } from './cookplan.js';
 
-const view = { mode: 'list', recipeId: null, logFlash: null, planFlash: null, catOpen: {} };
+const view = { mode: 'list', recipeId: null, logFlash: null, planFlash: null, catOpen: {},
+               amountsOpen: null };   // id of the recipe whose pantry amounts are unfolded
 const catIsOpen = cat => view.catOpen[cat] ?? false;
 
 /* ---------- sections ----------
@@ -66,6 +68,21 @@ function assignedLine(recipeId){
   return `<div class="cSub" style="margin-top:6px;">already on: ${esc(parts.join(' · '))}</div>`;
 }
 
+/* ---------- the written recipe ----------
+   Sized to be read from a counter at arm's length (.wr in app.css). A
+   description without INGREDIENTS/STEPS/NOTES headings is all summary, which
+   keeps its line breaks. */
+function writtenRecipe(w){
+  const ingredients = groupIngredientLines(w.ingredientLines).map(g =>
+    (g.heading ? `<h4>${esc(g.heading)}</h4>` : '')
+    + (g.lines.length ? `<ul>${g.lines.map(l => `<li>${esc(l)}</li>`).join('')}</ul>` : '')).join('');
+  const html = (w.summary ? `<p>${esc(w.summary)}</p>` : '')
+    + (ingredients ? `<h3>Ingredients</h3>${ingredients}` : '')
+    + (w.steps.length ? `<h3>Steps</h3><ol>${w.steps.map(s => `<li>${esc(s)}</li>`).join('')}</ol>` : '')
+    + (w.notes.length ? `<h3>Notes</h3>${w.notes.map(n => `<p>${esc(n)}</p>`).join('')}` : '');
+  return html ? `<div class="card wr">${html}</div>` : '';
+}
+
 export function renderRecipes(){
   const root = document.getElementById('recipesRoot');
   const recipes = (cached('recipes') || []).slice().sort((a, b) => a.name.localeCompare(b.name));
@@ -78,20 +95,28 @@ export function renderRecipes(){
                   variations: group && group.base.id === r.id ? group.variations : [] };
     const calc = buildRecipeCalc(r);
     const per = computeForRecipe({ ...calc, servings: r.servings }, 1);
-    root.innerHTML = `
-      <button class="backLink" id="rBack">← recipes</button>
-      <div class="card">
-        <div class="cName" style="font-size:16px;font-family:'Fraunces',serif;">${esc(r.name)}</div>
-        <div class="cSub">${esc(categoryOf(kin.base || r))} · ${r.servings || 1} servings${r.description ? ' · ' + esc(r.description) : ''}</div>
-        <div class="cSub" style="margin-top:6px;">per serving: ${macroLine(per)}</div>
-        ${per.uncountedNote ? `<div class="cSub" style="color:#7A4A26;">⚠ ${esc(per.uncountedNote)}</div>` : ''}
-      </div>
-      <div class="card">
+    const written = parseDescription(r.description);
+    const amounts = `<div class="card">
         ${(r.ingredients || []).map(ri => {
           const ing = ingredientById(ri.ingredient_id);
           return `<div class="listRow"><span>${esc(ing ? ing.name : '#' + ri.ingredient_id)}</span><span class="qty">${ri.quantity} ${esc(ing ? ing.unit : '')}</span></div>`;
         }).join('') || '<div class="empty">No ingredients</div>'}
+      </div>`;
+    root.innerHTML = `
+      <button class="backLink" id="rBack">← recipes</button>
+      <div class="card">
+        <div class="cName" style="font-size:16px;font-family:'Fraunces',serif;">${esc(r.name)}</div>
+        <div class="cSub">${esc(categoryOf(kin.base || r))} · ${r.servings || 1} servings</div>
+        <div class="cSub" style="margin-top:6px;">per serving: ${macroLine(per)}</div>
+        ${per.uncountedNote ? `<div class="cSub" style="color:#7A4A26;">⚠ ${esc(per.uncountedNote)}</div>` : ''}
       </div>
+      ${writtenRecipe(written)}
+      ${/* the totals behind nutrition and shopping: folded away when there's a
+           written list, so they don't read as the list to cook from */
+        written.ingredientLines.length
+          ? collapsibleSection('amounts', 'Pantry amounts', view.amountsOpen === r.id, amounts,
+              { count: String((r.ingredients || []).length) })
+          : amounts}
       <div class="card">
         <div class="cSub">Log this to your day without planning it.</div>
         <div class="row" style="align-items:flex-end;margin-top:8px;">
@@ -131,6 +156,15 @@ export function renderRecipes(){
       view.logFlash = view.planFlash = null; view.mode = 'list'; renderRecipes();
     });
     root.querySelector('#rEdit').addEventListener('click', () => openRecipeSheet(r));
+    /* toggled in place: a full redraw would reset the servings and batches inputs */
+    root.querySelector('[data-sec="amounts"]')?.addEventListener('click', e => {
+      const head = e.currentTarget, open = view.amountsOpen !== r.id;
+      view.amountsOpen = open ? r.id : null;
+      head.classList.toggle('closed', !open);
+      head.setAttribute('aria-expanded', open);
+      head.querySelector('.secChev').textContent = open ? '▾' : '▸';
+      head.nextElementSibling.hidden = !open;
+    });
     root.querySelectorAll('[data-open]').forEach(b => b.addEventListener('click', () => {
       view.recipeId = +b.getAttribute('data-open'); view.logFlash = view.planFlash = null; renderRecipes();
     }));
@@ -402,8 +436,8 @@ function openRecipeSheet(recipe, opts = {}){
     body.innerHTML = `
       <span class="miniLabel">name</span>
       <input type="text" id="rcName" value="${esc(draft.name)}">
-      <span class="miniLabel">description (optional)</span>
-      <input type="text" id="rcDesc" value="${esc(draft.description)}">
+      <span class="miniLabel">written recipe (optional)</span>
+      <textarea id="rcDesc" class="rcDescIn" placeholder="A line about it, then INGREDIENTS, STEPS and NOTES, each on its own line above its part">${esc(draft.description)}</textarea>
       <span class="miniLabel">servings the recipe makes</span>
       <input type="number" id="rcServings" min="1" step="1" value="${draft.servings}">
       <span class="miniLabel">section</span>
