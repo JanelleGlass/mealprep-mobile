@@ -13,6 +13,7 @@ import { createSyncedBlob } from '../syncblob.js';
 import { confirmDialog, askPutBack } from './pickers.js';
 import { drainPantry, pantrySync } from './pantryledger.js';
 import { openPlanWeek } from './plan.js';
+import { openCook, cookDayPicks } from './cook.js';
 import { shopText, pantryNote } from './shoplist.js';
 import { trackingOf } from '../shopping.js';
 import { skippedDates, entriesForDate } from './log.js';
@@ -289,7 +290,9 @@ function cookedChips(dk, slot){
     return `<button type="button" class="quickChip${on ? ' on' : ''}" data-cooked="${key}" aria-pressed="${on}">${
       on ? `✓ cooked ${esc(r.name)} · undo` : `mark cooked: ${esc(r.name)}`}</button>`;
   }).join('');
-  return chips ? `<div class="quickRow">${chips}</div>${shoppingFor(dk, shopTicked(dk)).length ? '' : pantryNote()}` : '';
+  const n = cookDayPicks(dk, slot).length;
+  const go = n ? `<div class="quickRow"><button type="button" class="quickChip" data-cookday="${slot}">🍳 ${n > 1 ? 'cook these together' : 'cook this'}</button></div>` : '';
+  return chips ? `${go}<div class="quickRow">${chips}</div>${shoppingFor(dk, shopTicked(dk)).length ? '' : pantryNote()}` : '';
 }
 
 /* a ✕ can't live inside a taskRow (it's already a <button>), so removal lives
@@ -1026,6 +1029,8 @@ export function renderRoutines(){
     window.scrollTo(0, y);
     drainOwed(dk);
   }));
+  root.querySelectorAll('[data-cookday]').forEach(b => b.addEventListener('click', () =>
+    openCook(cookDayPicks(dk, b.getAttribute('data-cookday')))));
   root.querySelector('[data-goweek]')?.addEventListener('click', e => {
     openPlanWeek(startOfDay(new Date(e.currentTarget.getAttribute('data-goweek') + 'T00:00:00')));
   });

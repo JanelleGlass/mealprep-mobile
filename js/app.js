@@ -8,6 +8,7 @@ import { renderPantry, wirePantryTab } from './ui/pantry.js';
 import { renderRoutines, routinesFocusToday } from './ui/routines.js';
 import { planReconcile } from './ui/cookplan.js';
 import { drainPantry } from './ui/pantryledger.js';
+import { wireCook, renderCookBar, cookReconcile } from './ui/cook.js';
 import { renderTasks, tasksOpen } from './ui/tasks.js';
 import { renderSettings, openConnectOverlay, openSignInOverlay, wireOverlays } from './ui/settings.js';
 import { closeSheet } from './ui/common.js';
@@ -22,6 +23,7 @@ function renderActive(){
   else if (activeTab === 'tasks') renderTasks();
   else if (activeTab === 'pantry') renderPantry();
   else if (activeTab === 'settings') renderSettings();
+  renderCookBar();
 }
 
 /* A background repaint (a sync landing, a pull from Claude's edits) must not
@@ -68,6 +70,7 @@ document.getElementById('sheetClose').addEventListener('click', closeSheet);
 wireLogTab(renderActive);
 wirePlanTab();
 wirePantryTab();
+wireCook();
 wireOverlays(async () => { await refreshAll(); renderActive(); });
 
 if ('serviceWorker' in navigator){
@@ -81,6 +84,7 @@ if ('serviceWorker' in navigator){
   if (!user){ openSignInOverlay(); return; }
   onAuthChange(u => { if (!u) openSignInOverlay(); });
   await refreshAll();
+  cookReconcile();
   planReconcile();   // tabs that don't pull the plan themselves start from the latest
   renderActive();
   drainPantry();   // anything ticked or cooked offline last time
