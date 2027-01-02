@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { normalizeUnit, parseRecipeJson, resolveIngredients, buildDescription } from '../js/recipeimport.js';
+import { normalizeUnit, parseRecipeJson, resolveIngredients, buildDescription,
+         parseDescription, groupIngredientLines } from '../js/recipeimport.js';
 
 /* Copies of the app's lists (js/ui/common.js) — recipeimport.js takes them as
    parameters so node never has to load the Supabase CDN import behind common.js. */
@@ -195,4 +196,70 @@ test('buildDescription: nothing to say -> null, no stray INGREDIENTS block', () 
   assert.equal(buildDescription(draft), null);
   const { draft: d2 } = parse(minimal({ summary: 'Just a line.' }));
   assert.equal(buildDescription(d2), 'Just a line.');
+});
+
+/* ---------- parseDescription ---------- */
+
+test('parseDescription: round trip with buildDescription', () => {
+  const { draft } = parse(minimal({
+    summary: 'A pie.\nServes eight.',
+    ingredientLines: ['1 cup sugar, for the crust', '0.5 cups sugar, for the filling'],
+    steps: ['Mix.', '1.5 cups of juice go in last.', 'Rest 10 min.\nIt should mound.'],
+    notes: ['Deep dish only.', 'Keeps 3 days.\nFreezes well.'],
+  }));
+  const text = buildDescription(draft);
+  const out = parseDescription(text);
+  assert.deepEqual(out, {
+    summary: draft.summary, ingredientLines: draft.ingredientLines, steps: draft.steps, notes: draft.notes,
+  });
+  assert.equal(buildDescription(out), text);
+});
+
+/* recipe 26's shape: groups separated by blank lines, each led by a heading */
+const GROUPED = [
+  'Chewy seitan in a thick curry.', '',
+  'INGREDIENTS',
+  'Seitan', '567 g vital wheat gluten', '1/4 cup nutritional yeast', '',
+  'Curry', '2 onions', '1 box Golden Curry roux', '',
+  'Rice', '0.8 lb rice', '',
+  'STEPS', '1. Mix the dough.', '2. Simmer.', '',
+  'NOTES', 'Keep the broth.'].join('\n');
+
+test('parseDescription: ingredient sub-headings survive, both ways', () => {
+  const out = parseDescription(GROUPED);
+  assert.deepEqual(groupIngredientLines(out.ingredientLines), [
+    { heading: 'Seitan', lines: ['567 g vital wheat gluten', '1/4 cup nutritional yeast'] },
+    { heading: 'Curry', lines: ['2 onions', '1 box Golden Curry roux'] },
+    { heading: 'Rice', lines: ['0.8 lb rice'] },
+  ]);
+  assert.deepEqual(out.steps, ['Mix the dough.', 'Simmer.']);
+  assert.equal(buildDescription(out), GROUPED);
+  assert.deepEqual(parseDescription(GROUPED.replace(/\n/g, '\r\n')), out);
+});
+
+test('groupIngredientLines: only real headings are treated as headings', () => {
+  assert.deepEqual(groupIngredientLines(['salt', '2 eggs']), [{ heading: null, lines: ['salt', '2 eggs'] }]);
+  assert.deepEqual(groupIngredientLines(['½ onion', '1 egg', '', 'to taste garlic', '2 limes']), [
+    { heading: null, lines: ['½ onion', '1 egg'] },
+    { heading: null, lines: ['to taste garlic', '2 limes'] },
+  ]);
+  assert.deepEqual(groupIngredientLines(['Sauce:', '1 cup stock', 'Topping:', 'chives']), [
+    { heading: 'Sauce', lines: ['1 cup stock'] }, { heading: 'Topping', lines: ['chives'] },
+  ]);
+  assert.deepEqual(groupIngredientLines([]), []);
+});
+
+test('parseDescription: no headings comes back as written', () => {
+  const old = 'Bakes like the original.\n\n40 g dry TVP\n1 egg\n\n1. Rehydrate.\n2. Bake.\n\nNote: mash the beans.';
+  assert.deepEqual(parseDescription(old), { summary: old, ingredientLines: [], steps: [], notes: [] });
+  assert.equal(parseDescription('Just a line.').summary, 'Just a line.');
+  for (const empty of [null, undefined, '', ' \n '])
+    assert.deepEqual(parseDescription(empty), { summary: null, ingredientLines: [], steps: [], notes: [] });
+});
+
+test('parseDescription: unnumbered steps, hand-typed headings, a missing block', () => {
+  const out = parseDescription('Steps:\nMix.\n\nBake.\n\nNotes\nGood cold.');
+  assert.deepEqual(out, { summary: null, ingredientLines: [], steps: ['Mix.', 'Bake.'], notes: ['Good cold.'] });
+  /* the word inside a sentence isn't a heading */
+  assert.equal(parseDescription('Notes from Mom: bake it.').summary, 'Notes from Mom: bake it.');
 });

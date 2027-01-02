@@ -191,3 +191,63 @@ export function buildDescription(draft){
   if (draft.notes.length) parts.push('NOTES\n' + draft.notes.join('\n\n'));
   return parts.join('\n\n') || null;
 }
+
+/* The inverse of buildDescription: split a stored description back into
+   { summary, ingredientLines, steps, notes }. Text before the first heading is
+   the summary, so a description with no headings comes back whole, as written.
+   Nothing is ever dropped — anything unrecognised stays with the block it's in.
+   ingredientLines keeps '' between groups (see groupIngredientLines). */
+export function parseDescription(text){
+  const blocks = { summary: [], ingredients: [], steps: [], notes: [] };
+  let cur = blocks.summary;
+  for (const line of String(text ?? '').replace(/\r\n?/g, '\n').split('\n')){
+    const h = /^\s*(ingredients|steps|notes)\s*:?\s*$/i.exec(line);
+    if (h){
+      cur = blocks[h[1].toLowerCase()];
+      if (cur.length) cur.push('');   // a repeated heading adds to its block
+    } else cur.push(line.trimEnd());
+  }
+  const body = lines => lines.join('\n').replace(/^(\s*\n)+/, '').trimEnd();
+  const paragraphs = s => s.split(/\n\s*\n/).map(p => p.trim()).filter(Boolean);
+
+  const stepText = body(blocks.steps);
+  const STEP_NO = /^\s*\d+[.)]\s+/;
+  let steps = [];
+  if (STEP_NO.test(stepText)){
+    /* a number starts a step; an unnumbered line belongs to the step above */
+    for (const line of stepText.split('\n')){
+      if (STEP_NO.test(line)) steps.push(line.replace(STEP_NO, ''));
+      else steps[steps.length - 1] += '\n' + line;
+    }
+    steps = steps.map(s => s.trim());
+  } else steps = stepText.split('\n').map(s => s.trim()).filter(Boolean);
+
+  const ingText = body(blocks.ingredients);
+  return {
+    summary: body(blocks.summary) || null,
+    ingredientLines: ingText
+      ? ingText.split('\n').map(l => l.trim()).filter((l, i, a) => l || a[i - 1])
+      : [],
+    steps,
+    notes: paragraphs(body(blocks.notes)),
+  };
+}
+
+/* -> [{ heading, lines }]. Blank lines separate groups. With several groups, a
+   first line that doesn't read as an ingredient ("Seitan", "Curry") is that
+   group's heading; a line ending in ":" always starts a group. */
+export function groupIngredientLines(lines){
+  const groups = [];
+  let cur = null;
+  const open = (heading = null) => groups.push(cur = { heading, lines: [] });
+  for (const l of lines){
+    if (!l) cur = null;
+    else if (l.endsWith(':')) open(l.slice(0, -1).trim());
+    else { if (!cur) open(); cur.lines.push(l); }
+  }
+  const readsAsAmount = l => /[\d¼-¾⅐-⅞,]|\bto taste\b|^(an?|pinch|dash|handful)\b/i.test(l);
+  if (groups.length > 1)
+    for (const g of groups)
+      if (g.heading === null && g.lines.length > 1 && !readsAsAmount(g.lines[0])) g.heading = g.lines.shift();
+  return groups;
+}
