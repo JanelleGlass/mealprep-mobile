@@ -2,7 +2,8 @@
 import { cached, upsertRow, deleteRow, replaceChildren, refresh, S, queueFoodEntry, searchNutrition } from '../store.js';
 import { computeForRecipe } from '../nutrition.js';
 import { parseRecipeJson, resolveIngredients, buildDescription,
-         parseDescription, groupIngredientLines } from '../recipeimport.js';
+         parseDescription, groupIngredientLines, withStepsBlock } from '../recipeimport.js';
+import { checkSteps, readSteps, stepDeps, stepTimes, withoutStep, newStepId } from '../recipesteps.js';
 import { esc, ingredientById, buildRecipeCalc, openSheet, closeSheet, macroLine,
          dateKey, isToday, entryNameWithNote, collapsibleSection, RECIPE_CATEGORIES,
          PANTRY_CATEGORIES, COOKING_UNITS } from './common.js';
@@ -71,14 +72,20 @@ function assignedLine(recipeId){
 /* ---------- the written recipe ----------
    Sized to be read from a counter at arm's length (.wr in app.css). A
    description without INGREDIENTS/STEPS/NOTES headings is all summary, which
-   keeps its line breaks. */
-function writtenRecipe(w){
+   keeps its line breaks. Stored steps, when there are any, show in place of the
+   ones written in the description, each with its times under it. */
+const stepItem = s => {
+  const times = stepTimes(s);
+  return `<li>${esc(s.text)}${times ? `<span class="wrTimes">${esc(times)}</span>` : ''}</li>`;
+};
+function writtenRecipe(w, stored){
+  const steps = stored || w.steps.map(text => ({ text }));
   const ingredients = groupIngredientLines(w.ingredientLines).map(g =>
     (g.heading ? `<h4>${esc(g.heading)}</h4>` : '')
     + (g.lines.length ? `<ul>${g.lines.map(l => `<li>${esc(l)}</li>`).join('')}</ul>` : '')).join('');
   const html = (w.summary ? `<p>${esc(w.summary)}</p>` : '')
     + (ingredients ? `<h3>Ingredients</h3>${ingredients}` : '')
-    + (w.steps.length ? `<h3>Steps</h3><ol>${w.steps.map(s => `<li>${esc(s)}</li>`).join('')}</ol>` : '')
+    + (steps.length ? `<h3>Steps</h3><ol>${steps.map(stepItem).join('')}</ol>` : '')
     + (w.notes.length ? `<h3>Notes</h3>${w.notes.map(n => `<p>${esc(n)}</p>`).join('')}` : '');
   return html ? `<div class="card wr">${html}</div>` : '';
 }
@@ -110,7 +117,7 @@ export function renderRecipes(){
         <div class="cSub" style="margin-top:6px;">per serving: ${macroLine(per)}</div>
         ${per.uncountedNote ? `<div class="cSub" style="color:#7A4A26;">⚠ ${esc(per.uncountedNote)}</div>` : ''}
       </div>
-      ${writtenRecipe(written)}
+      ${writtenRecipe(written, readSteps(r.steps))}
       ${/* the totals behind nutrition and shopping: folded away when there's a
            written list, so they don't read as the list to cook from */
         written.ingredientLines.length
@@ -173,7 +180,7 @@ export function renderRecipes(){
       parentId: kin.base ? kin.base.id : r.id,
       prefill: {
         name: `${kin.base ? kin.base.name : r.name} — variation`,
-        description: r.description || '', servings: r.servings,
+        description: r.description || '', servings: r.servings, steps: r.steps,
         /* filed with its base, which is where the list will show it anyway */
         category: (kin.base || r).category || '',
         rows: (r.ingredients || []).map(ri => ({ ingredient_id: ri.ingredient_id, quantity: +ri.quantity })),
@@ -358,6 +365,7 @@ function openImportSheet(){
         ${per.uncountedNote ? `<div class="warn">⚠ ${esc(per.uncountedNote)}</div>` : ''}
       </div>
       <div class="card">${rows.map(rowHtml).join('')}</div>
+      ${draft.timedSteps ? `<div class="card wr"><h3>Steps</h3><ol>${draft.timedSteps.map(stepItem).join('')}</ol></div>` : ''}
       ${warnings.length ? `<div class="card">${warnings.map(w => `<div class="warn">⚠ ${esc(w)}</div>`).join('')}</div>` : ''}
       ${blocking.length ? `<div class="card">${blocking.map(b => `<div class="warn" style="color:var(--iron);">✕ ${esc(b)}</div>`).join('')}</div>` : ''}
       <div class="macros" id="imMsg"></div>
@@ -394,6 +402,9 @@ function openImportSheet(){
         msg('saving recipe…');
         st.prep.savedRecipe = await upsertRow('recipes', {
           name: draft.name, description, servings: draft.servings,
+          /* only sent when there are some, so a plain import still saves
+             against a database where 017 hasn't been run */
+          ...(draft.timedSteps ? { steps: draft.timedSteps } : {}),
           ...(draft.category ? { category: draft.category } : {}),
           ...(parent ? { parent_recipe_id: parent.id } : {}),
         });
@@ -426,8 +437,95 @@ function openRecipeSheet(recipe, opts = {}){
   const draft = recipe ? {
     id: recipe.id, name: recipe.name, description: recipe.description || '', servings: recipe.servings,
     category: recipe.category || '',
+    steps: recipe.steps,
     rows: (recipe.ingredients || []).map(ri => ({ ingredient_id: ri.ingredient_id, quantity: +ri.quantity })),
   } : { name: '', description: '', servings: 4, category: '', rows: [], ...(opts.prefill || {}) };
+
+  /* Stored steps are edited as rows, so the text box holds the rest of the
+     written recipe and the STEPS block is rebuilt from the rows on save. */
+  const fullText = draft.description;
+  draft.steps = readSteps(draft.steps);
+  const hasRows = !!draft.steps;
+  if (hasRows) draft.description = withStepsBlock(fullText, []);
+  const restText = draft.description;
+  /* what to store, or an error to show */
+  const finishSteps = () => {
+    if (!hasRows) return { description: draft.description };
+    if (parseDescription(draft.description).steps.length)
+      return { error: 'the text box has a STEPS part, but this recipe keeps its steps as rows. Move them there.' };
+    const { steps, errors } = checkSteps(draft.steps);
+    if (errors.length) return { error: errors.join(' · ') };
+    /* an untouched text box keeps the block exactly where it was */
+    const base = draft.description === restText ? fullText : draft.description;
+    return { description: withStepsBlock(base, steps.map(s => s.text)), steps: steps.length ? steps : null };
+  };
+
+  /* one row per step: text, minutes, and what it waits for */
+  function drawSteps(){
+    const root = body.querySelector('#rcSteps');
+    if (!root) return;
+    const n = draft.steps.length;
+    root.innerHTML = draft.steps.map((s, i) => {
+      const mode = !s.after ? 'prev' : s.after.length ? 'pick' : 'any';
+      return `<div class="stepRow" data-step="${i}">
+        <div class="stepHead"><b>${i + 1}</b>
+          <button type="button" class="mv" data-mv="-1" ${i === 0 ? 'disabled' : ''} aria-label="Move step ${i + 1} up">↑</button>
+          <button type="button" class="mv" data-mv="1" ${i === n - 1 ? 'disabled' : ''} aria-label="Move step ${i + 1} down">↓</button>
+          <button type="button" class="del" data-rmstep aria-label="Remove step ${i + 1}">✕</button></div>
+        <textarea class="stepText" data-f="text" aria-label="Step ${i + 1}">${esc(s.text)}</textarea>
+        <div class="stepMins">
+          <label><span class="miniLabel">hands-on min</span><input type="number" min="0" data-f="active" value="${s.active ?? ''}"></label>
+          <label><span class="miniLabel">then wait</span><input type="number" min="0" data-f="wait" value="${s.wait ?? ''}"></label>
+          <label><span class="miniLabel">up to</span><input type="number" min="0" data-f="waitMax" value="${s.waitMax ?? ''}"></label>
+        </div>
+        <label><span class="miniLabel">what is happening in the wait</span><input type="text" data-f="waitLabel"></label>
+        <label><span class="miniLabel">can start</span><select data-after>
+          <option value="prev" ${mode === 'prev' ? 'selected' : ''}>${i ? `after step ${i}` : 'first'}</option>
+          <option value="any" ${mode === 'any' ? 'selected' : ''}>any time</option>
+          ${n > 1 ? `<option value="pick" ${mode === 'pick' ? 'selected' : ''}>after the steps I pick</option>` : ''}
+        </select></label>
+        ${mode === 'pick' ? `<div class="quickRow">${draft.steps.map((o, j) => j === i ? ''
+          : `<button type="button" class="quickChip${s.after.includes(o.id) ? ' on' : ''}" data-dep="${j}" aria-pressed="${s.after.includes(o.id)}">step ${j + 1}</button>`).join('')}</div>` : ''}
+      </div>`;
+    }).join('') + '<div class="quickRow"><button type="button" class="quickChip" id="rcAddStep">+ add step</button></div>';
+
+    root.querySelectorAll('[data-step]').forEach(row => {
+      const i = +row.getAttribute('data-step'), s = draft.steps[i];
+      row.querySelector('[data-f="waitLabel"]').value = s.waitLabel || '';   // esc() leaves quotes alone
+      row.querySelectorAll('[data-f]').forEach(inp => inp.addEventListener('input', () => {
+        const f = inp.getAttribute('data-f');
+        if (f === 'text' || inp.value.trim()) s[f] = inp.value; else delete s[f];
+      }));
+      row.querySelectorAll('[data-mv]').forEach(b => b.addEventListener('click', () => {
+        const j = i + +b.getAttribute('data-mv');
+        [draft.steps[i], draft.steps[j]] = [draft.steps[j], draft.steps[i]];
+        drawSteps();
+      }));
+      row.querySelector('[data-rmstep]').addEventListener('click', () => {
+        draft.steps = withoutStep(draft.steps, i); drawSteps();
+      });
+      row.querySelector('[data-after]').addEventListener('change', e => {
+        const v = e.target.value;
+        if (v === 'prev') delete s.after;
+        else if (v === 'any') s.after = [];
+        else {
+          const deps = stepDeps(draft.steps, i);
+          s.after = deps.length ? [...deps] : [draft.steps[i ? i - 1 : 1].id];
+        }
+        drawSteps();
+      });
+      row.querySelectorAll('[data-dep]').forEach(b => b.addEventListener('click', () => {
+        const id = draft.steps[+b.getAttribute('data-dep')].id;
+        s.after = s.after.includes(id) ? s.after.filter(x => x !== id) : [...s.after, id];
+        drawSteps();
+      }));
+    });
+    root.querySelector('#rcAddStep').addEventListener('click', () => {
+      draft.steps.push({ id: newStepId(draft.steps), text: '' });
+      drawSteps();
+      [...root.querySelectorAll('.stepText')].at(-1).focus();
+    });
+  }
 
   const title = recipe ? 'Edit recipe' : opts.parentId ? 'New variation' : 'New recipe';
   const body = openSheet(title, '');
@@ -436,8 +534,9 @@ function openRecipeSheet(recipe, opts = {}){
     body.innerHTML = `
       <span class="miniLabel">name</span>
       <input type="text" id="rcName" value="${esc(draft.name)}">
-      <span class="miniLabel">written recipe (optional)</span>
-      <textarea id="rcDesc" class="rcDescIn" placeholder="A line about it, then INGREDIENTS, STEPS and NOTES, each on its own line above its part">${esc(draft.description)}</textarea>
+      <span class="miniLabel">${hasRows ? 'written recipe, without its steps' : 'written recipe (optional)'}</span>
+      <textarea id="rcDesc" class="rcDescIn${hasRows ? ' short' : ''}" placeholder="A line about it, then INGREDIENTS, STEPS and NOTES, each on its own line above its part">${esc(draft.description)}</textarea>
+      ${hasRows ? '<span class="miniLabel">steps</span><div id="rcSteps"></div>' : ''}
       <span class="miniLabel">servings the recipe makes</span>
       <input type="number" id="rcServings" min="1" step="1" value="${draft.servings}">
       <span class="miniLabel">section</span>
@@ -470,6 +569,7 @@ function openRecipeSheet(recipe, opts = {}){
         (per.uncountedNote ? `<div class="warn">⚠ ${esc(per.uncountedNote)}</div>` : '');
     };
     preview();
+    drawSteps();
 
     body.querySelector('#rcName').addEventListener('input', e => draft.name = e.target.value);
     body.querySelector('#rcDesc').addEventListener('input', e => draft.description = e.target.value);
@@ -507,9 +607,14 @@ function openRecipeSheet(recipe, opts = {}){
     body.querySelector('#rcSave').addEventListener('click', async () => {
       try {
         if (!draft.name.trim()){ document.getElementById('rcPreview').textContent = 'name required'; return; }
+        const done = finishSteps();
+        if (done.error){ document.getElementById('rcPreview').innerHTML = `<div class="warn" style="color:var(--iron);">✕ ${esc(done.error)}</div>`; return; }
         const saved = await upsertRow('recipes', {
           ...(draft.id ? { id: draft.id } : {}),
-          name: draft.name.trim(), description: draft.description.trim() || null,
+          name: draft.name.trim(), description: done.description.trim() || null,
+          /* only sent for a recipe that has stored steps: the rest still save
+             against a database where 017 hasn't been run */
+          ...(hasRows ? { steps: done.steps } : {}),
           servings: Math.max(1, Math.round(draft.servings)),
           /* left out entirely while both the draft and the saved row are unfiled,
              so the app still saves against a database where 011 hasn't been run */

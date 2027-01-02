@@ -16,6 +16,7 @@ Paths are relative to the repo root.
   Read the real arrays rather than trusting a list quoted elsewhere; if they
   ever disagree with `RECIPE-JSON.md`, the code wins and the doc needs fixing.
 - `js/recipeimport.js` — parsing, merging, and what errors versus warns.
+- `js/recipesteps.js` — what a step may hold, and what makes `after` an error.
 - `js/ui/recipes.js` — `openImportSheet`, where the *blocking* rules live.
 
 ## Establish the ingredient list before writing any JSON
@@ -99,4 +100,10 @@ the fence, so the block can be copied straight into the sheet on a phone.
   the written recipe.
 - `quantity` is a plain number — `0.75`, never `"3/4"`.
 - `steps` carry no `"1."` prefixes; numbering is added on import.
+- Write `steps` as objects with times (`RECIPE-JSON.md` → Steps): one action per
+  step, amounts in the text, `active` minutes realistic and rounded up, `wait`
+  only for time the cook can walk away from. Leave `after` out for "after the
+  previous step"; use `[]` only for a step that really can start any time.
+- Every id in `after` must be a step's `id`, with no loops. Either mistake
+  rejects the document.
 - Only set `variationOf` if the user said it is a variation.
