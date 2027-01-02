@@ -6,10 +6,12 @@
 import { esc, dateKey, isToday, startOfDay, addDays, recipeById, ingredientById, targets, allFoodEntries, allTasks,
          collapsibleSection, openSheet, closeSheet } from './common.js';
 import { S, cached, refresh, queueTask, queueTaskPatch, queueFoodEntry, deleteLogEntry } from '../store.js';
+import { demoMode } from '../supa.js';
 import { taskKey, findTask, toggleTask, dueLabel, openTaskSheet } from './tasks.js';
 import { nextTaskDay } from '../taskdates.js';
 import { itemsFor, itemTicked, toggleItem, itemDetail, spotRating, rateSpot, RATING_LEGEND } from '../practice.js';
 import { createSyncedBlob } from '../syncblob.js';
+import { syncPracticeTicks } from '../practicesync.js';
 import { confirmDialog, askPutBack } from './pickers.js';
 import { drainPantry, pantrySync } from './pantryledger.js';
 import { openPlanWeek } from './plan.js';
@@ -61,6 +63,7 @@ async function syncOpen(){
   renderRoutines();
   startPolling();
   drainOwed(dateKey(view.date));
+  pullPractice(true);
 }
 /* pantry writes owed from a shopping run done offline */
 window.addEventListener('online', () => { if (routinesActive()) drainOwed(dateKey(view.date)); });
@@ -71,11 +74,16 @@ const POLL_MS = 5000;
 let pollTimer = null;
 const routinesActive = () => document.getElementById('tab-routines')?.classList.contains('active');
 
+/* mid-edit, or typing a to-do: a repaint now would yank the list away */
+function listBusy(){
+  if (view.editing) return true;
+  const todoIn = document.getElementById('todoIn');
+  return !!(todoIn && (todoIn.value || document.activeElement === todoIn));
+}
+
 async function pullAndApply(){
   if (!navigator.onLine) return;
-  if (view.editing) return;                      // mid-edit: don't yank the list away
-  const todoIn = document.getElementById('todoIn');
-  if (todoIn && (todoIn.value || document.activeElement === todoIn)) return;  // typing a to-do
+  if (listBusy()) return;
   /* the blobs are skipped while we hold unsynced edits in any of them. Tasks
      are rows, and unsent task edits ride on top from the outbox, so a pull
      can't eat them — they're pulled regardless. */
@@ -95,6 +103,10 @@ async function pullAndApply(){
   window.scrollTo(0, y);                         // waits instead if you've started typing a to-do meanwhile
 }
 function startPolling(){
+  if (!practiceTimer) practiceTimer = setInterval(() => {
+    if (!routinesActive()){ clearInterval(practiceTimer); practiceTimer = null; return; }
+    if (document.visibilityState === 'visible') pullPractice();
+  }, PRACTICE_MS);
   if (pollTimer) return;
   pollTimer = setInterval(() => {
     if (!routinesActive()){ clearInterval(pollTimer); pollTimer = null; return; }
@@ -102,8 +114,31 @@ function startPolling(){
   }, POLL_MS);
 }
 /* repaint immediately when the window/tab regains focus */
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && routinesActive()) pullAndApply(); });
-window.addEventListener('focus', () => { if (routinesActive()) pullAndApply(); });
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && routinesActive()){ pullAndApply(); pullPractice(); } });
+window.addEventListener('focus', () => { if (routinesActive()){ pullAndApply(); pullPractice(); } });
+
+/* ---------- practice ticks from the violin app ----------
+   Practice is logged in the teaching app. This ticks the Practice steps here to
+   match (js/practicesync.js): when the tab opens, when the app comes back into
+   view, and about once a minute while the tab is showing. It has its own timer
+   and never rides on the 5-second poll. It only adds ticks, and when it can't
+   ask (offline, no answer) it does nothing and says nothing. */
+const PRACTICE_MS = 60000;
+const PRACTICE_GAP_MS = 5000;     // coming back into view fires two events; one run is enough
+let practiceTimer = null, practiceAt = 0, practiceRun = null;
+function pullPractice(opening = false){
+  if (demoMode() || !navigator.onLine || practiceRun || listBusy()) return;
+  if (!opening && Date.now() - practiceAt < PRACTICE_GAP_MS) return;
+  practiceAt = Date.now();
+  practiceRun = syncPracticeTicks({
+    blob: routinesLog, today: dateKey(new Date()), pull: () => refresh('user_preferences'),
+  }).then(result => {
+    if (result !== 'added' || !routinesActive()) return;
+    const y = window.scrollY;
+    S.onChange();                                // waits, as above, if a to-do is being typed
+    window.scrollTo(0, y);
+  }).catch(() => {}).finally(() => { practiceRun = null; });
+}
 
 const isChecked = (dk, id) => !!(log()[dk] && log()[dk][id]);
 /* earliest date with anything in the log ('YYYY-MM-DD' sorts as text) */
